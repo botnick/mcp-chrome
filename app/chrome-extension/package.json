@@ -20,12 +20,10 @@
     "format:check": "npx prettier --check ."
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.11.0",
     "chrome-mcp-shared": "workspace:*",
     "date-fns": "^4.1.0",
     "gifenc": "^1.0.3",
-    "vue": "^3.5.13",
-    "zod": "^3.24.4"
+    "vue": "^3.5.13"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.318",
