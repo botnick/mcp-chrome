@@ -59,9 +59,10 @@ function Write-Info([string]$Message) { Write-Host "==> $Message" -ForegroundCol
 function Write-Ok([string]$Message) { Write-Host " ok $Message" -ForegroundColor Green }
 function Write-Warn([string]$Message) { Write-Host "warn $Message" -ForegroundColor Yellow }
 
-# Run $Action unless -DryRun, in which case only describe it.
-function Invoke-Step([string]$Description, [scriptblock]$Action) {
-  if ($DryRun) { Write-Host "   + $Description" } else { & $Action }
+# Run $Step unless -DryRun, in which case only describe it. (Do not name the parameter $Action:
+# PowerShell variables are case-insensitive, so it would shadow callers' $action inside the block.)
+function Invoke-Step([string]$Description, [scriptblock]$Step) {
+  if ($DryRun) { Write-Host "   + $Description" } else { & $Step }
 }
 
 # Run a native command and fail on a non-zero exit code.

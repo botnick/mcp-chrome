@@ -35,6 +35,8 @@ What changes for the agent:
 
 Several fixes were ported from other forks; see [Credits](#credits).
 
+<p align="center"><img src="docs/images/popup.png" width="320" alt="Extension popup: connected, latency and ping heartbeat, copy MCP config"></p>
+
 ## How it works
 
 ```
