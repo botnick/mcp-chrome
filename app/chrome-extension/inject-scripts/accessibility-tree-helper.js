@@ -548,14 +548,14 @@
         window.__claudeElementMap[refId] = new WeakRef(el);
       }
       const rect = /** @type {HTMLElement} */ (el).getBoundingClientRect();
-      const cx = Math.round(rect.left + rect.width / 2);
-      const cy = Math.round(rect.top + rect.height / 2);
       let line = `${'  '.repeat(depth)}- ${role}`;
       if (label) {
         label = label.replace(/\s+/g, ' ').substring(0, MAX_LINE_LABEL);
         line += ` "${label.replace(/"/g, '\\"')}"`;
       }
-      line += ` [ref=${refId}] (x=${cx},y=${cy})`;
+      // No (x,y) here: viewport CSS px differ from screenshot pixels and models fed them back
+      // to chrome_computer as image coordinates. Act on the ref instead.
+      line += ` [ref=${refId}]`;
       if (/** @type {HTMLElement} */ (el).id) line += ` id="${/** @type {HTMLElement} */ (el).id}"`;
       const href = el.getAttribute('href');
       if (href) line += ` href="${href}"`;

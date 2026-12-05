@@ -3,6 +3,8 @@ import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from 'chrome-mcp-shared';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 import { TIMEOUTS, ERROR_MESSAGES } from '@/common/constants';
+import { cdpSessionManager } from '@/utils/cdp-session-manager';
+import { sendKeySequence, sendFor } from './cdp-keys';
 
 interface KeyboardToolParams {
   keys: string; // Required: string representing keys or key combinations to simulate (e.g., "Enter", "Ctrl+C")
@@ -35,17 +37,24 @@ class KeyboardTool extends BaseBrowserToolExecutor {
     }
 
     try {
-      const explicit = await this.tryGetTab(args.tabId);
-      const tab = explicit || (await this.getActiveTabOrThrowInWindow(args.windowId));
+      const tab = await this.resolveTab(args);
       if (!tab.id) {
         return createErrorResponse(ERROR_MESSAGES.TAB_NOT_FOUND + ': Active tab has no ID');
       }
 
-      let finalSelector = selector;
-      let refForFocus: string | undefined = undefined;
-
       // Ensure helper is loaded for XPath or potential focus operations
       await this.injectContentScript(tab.id, ['inject-scripts/accessibility-tree-helper.js']);
+
+      // Preferred path: trusted key events through CDP (isTrusted=true, real default actions
+      // such as form submit on Enter, focus moves on Tab, text insertion). Frame-targeted
+      // calls stay on the DOM path (CDP keys go to whatever frame has focus).
+      if (typeof args.frameId !== 'number') {
+        const cdp = await this.tryCdpKeys(tab.id, keys, selector, selectorType, delay);
+        if (cdp) return cdp;
+      }
+
+      let finalSelector = selector;
+      let refForFocus: string | undefined = undefined;
 
       // If selector is XPath, convert to ref then try to get CSS selector
       if (selector && selectorType === 'xpath') {
@@ -127,6 +136,7 @@ class KeyboardTool extends BaseBrowserToolExecutor {
             text: JSON.stringify({
               success: true,
               message: result.message || 'Keyboard operation successful',
+              transport: 'dom',
               targetElement: result.targetElement,
               results: result.results,
             }),
@@ -140,6 +150,77 @@ class KeyboardTool extends BaseBrowserToolExecutor {
         `Error simulating keyboard events: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+  }
+
+  /**
+   * Send the keys through CDP. Returns null when the debugger cannot be attached (DevTools
+   * or another debugger refused us) so the caller can use the DOM path instead. Once any
+   * key was sent, failures are reported, never retried via DOM (that would type twice).
+   */
+  private async tryCdpKeys(
+    tabId: number,
+    keys: string,
+    selector: string | undefined,
+    selectorType: 'css' | 'xpath',
+    delay: number,
+  ): Promise<ToolResult | null> {
+    // Focus the target first (CDP key events go to the focused element).
+    let target: unknown = undefined;
+    if (selector) {
+      const ensured = await this.sendMessageToTab(tabId, {
+        action: TOOL_MESSAGE_TYPES.ENSURE_REF_FOR_SELECTOR,
+        selector,
+        isXPath: selectorType === 'xpath',
+      });
+      if (!ensured?.success || !ensured.ref) {
+        return createErrorResponse(
+          `Element not found for selector "${selector}": ${ensured?.error || 'unknown error'}`,
+        );
+      }
+      const focused = await this.sendMessageToTab(tabId, {
+        action: 'focusByRef',
+        ref: ensured.ref,
+      });
+      if (focused && focused.success === false) {
+        return createErrorResponse(`Failed to focus "${selector}": ${focused.error || 'unknown'}`);
+      }
+      target = { selector, ref: ensured.ref };
+    }
+
+    try {
+      await cdpSessionManager.attach(tabId, 'keyboard');
+    } catch (e) {
+      console.warn('[KeyboardTool] CDP attach failed, using DOM key events:', e);
+      return null;
+    }
+    const done: Array<{ keyCombination: string; kind: 'key' | 'text'; success: true }> = [];
+    try {
+      await sendKeySequence(sendFor(tabId), keys, delay, (item, kind) =>
+        done.push({ keyCombination: item, kind, success: true }),
+      );
+    } catch (e) {
+      return createErrorResponse(
+        `Keyboard input stopped after ${done.length} item(s) [${done.map((d) => d.keyCombination).join(', ')}]: ` +
+          `${e instanceof Error ? e.message : String(e)}`,
+      );
+    } finally {
+      await cdpSessionManager.detach(tabId, 'keyboard');
+    }
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            success: true,
+            message: `Keyboard events sent: ${keys}`,
+            transport: 'cdp',
+            target,
+            results: done,
+          }),
+        },
+      ],
+      isError: false,
+    };
   }
 }
 

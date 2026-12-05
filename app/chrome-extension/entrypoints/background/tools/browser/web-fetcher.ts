@@ -1,5 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
+import { openAgentTab } from '../agent-workspace';
 import { TOOL_NAMES } from 'chrome-mcp-shared';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 
@@ -41,7 +42,7 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
       let tab;
 
       if (typeof explicitTabId === 'number') {
-        tab = await chrome.tabs.get(explicitTabId);
+        tab = await this.getTabOrThrow(explicitTabId);
       } else if (url) {
         // If URL is provided, check if it's already open
         console.log(`Checking if URL is already open: ${url}`);
@@ -62,7 +63,9 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
         } else {
           // Create new tab with the URL
           console.log(`No existing tab found with URL: ${url}, creating new tab`);
-          tab = await chrome.tabs.create({ url, active: background ? false : true });
+          tab = background
+            ? await openAgentTab(url)
+            : await chrome.tabs.create({ url, active: true });
 
           // Wait for page to load
           console.log('Waiting for page to load...');
@@ -186,13 +189,7 @@ class GetInteractiveElementsTool extends BaseBrowserToolExecutor {
     console.log(`Starting get interactive elements with options:`, args);
 
     try {
-      // Get current tab
-      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!tabs[0]) {
-        return createErrorResponse('No active tab found');
-      }
-
-      const tab = tabs[0];
+      const tab = await this.resolveTab(args as any);
       if (!tab.id) {
         return createErrorResponse('Active tab has no ID');
       }

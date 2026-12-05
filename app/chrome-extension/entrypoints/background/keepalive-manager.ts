@@ -53,13 +53,19 @@ function registerKeepaliveAlarmListener(): void {
  */
 function syncKeepaliveAlarm(): void {
   try {
-    if (isKeepaliveActive()) {
-      // periodInMinutes is clamped by Chrome to its minimum (~0.5–1 min); that is fine
-      // for a backup — the offscreen port covers the fast cadence.
-      chrome.alarms.create(KEEPALIVE_ALARM_NAME, { periodInMinutes: 0.5 });
-    } else {
-      chrome.alarms.clear(KEEPALIVE_ALARM_NAME);
-    }
+    const active = isKeepaliveActive();
+    // Only create when missing: re-creating an alarm restarts its countdown, so syncing on
+    // every acquire/release kept pushing the next fire into the future.
+    chrome.alarms.get(KEEPALIVE_ALARM_NAME, (existing) => {
+      void chrome.runtime.lastError;
+      if (active && !existing) {
+        // periodInMinutes is clamped by Chrome to its minimum (~0.5 min); fine for a backup —
+        // the offscreen port covers the fast cadence.
+        chrome.alarms.create(KEEPALIVE_ALARM_NAME, { periodInMinutes: 0.5 });
+      } else if (!active && existing) {
+        chrome.alarms.clear(KEEPALIVE_ALARM_NAME);
+      }
+    });
   } catch (error) {
     console.warn(`${LOG_PREFIX} Failed to sync keepalive alarm:`, error);
   }

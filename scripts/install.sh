@@ -1,159 +1,378 @@
 #!/usr/bin/env bash
+# mcp-chrome installer for macOS and Linux (Windows: scripts/install.ps1).
 #
-# Chrome MCP Server — self-build installer
+# Builds the extension and the Rust binary, registers the Chrome native-messaging host and
+# runs `mcp-chrome serve` as a per-user background service (LaunchAgent / systemd --user).
+# Safe to re-run: every step overwrites its previous result.
 #
-# Usage:
-#   ./scripts/install.sh build                  Install deps + build shared/bridge/extension
-#   ./scripts/install.sh register <EXT_ID>      Register native host for a given extension ID
-#   ./scripts/install.sh all <EXT_ID>           build + register in one shot
-#   ./scripts/install.sh unregister             Remove the native messaging manifest
-#
-# The <EXT_ID> is the 32-character Chrome extension ID you see on
-# chrome://extensions after loading the unpacked folder.
-
+#   scripts/install.sh [--extension-id ID] [--skip-build] [--dry-run]
+#   scripts/install.sh --uninstall [--dry-run]
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-EXT_OUT="${ROOT}/app/chrome-extension/.output/chrome-mv3"
-BRIDGE_DIST="${ROOT}/app/native-server/dist"
-WASM_PKG="${ROOT}/packages/wasm-simd/pkg"
-WASM_PREBUILT="${ROOT}/releases/chrome-extension/latest/chrome-mcp-server-extension/workers"
+# ---- layout (single place to change) -------------------------------------------------------
+RUST_CRATE="${RUST_CRATE:-app/mcp-chrome-rs}" # cargo crate, relative to the repo root
+RUST_BIN="${RUST_BIN:-mcp-chrome}"            # binary it produces
 
-color() { printf "\033[%sm%s\033[0m\n" "$1" "$2"; }
-info() { color "34" "→ $1"; }
-ok() { color "32" "✓ $1"; }
-warn() { color "33" "⚠ $1"; }
-err() { color "31" "✗ $1"; }
+HOST_NAME="com.chromemcp.nativehost" # native-messaging host name the extension connects to
+SERVICE_LABEL="com.mcp-chrome.server"
+LEGACY_LABELS=("com.botnick.mcp-chrome") # older LaunchAgent labels to remove
+SERVICE_UNIT="mcp-chrome.service"
+MCP_URL="http://127.0.0.1:12306/mcp"
 
-require_cmd() {
-  if ! command -v "$1" >/dev/null 2>&1; then
-    err "Missing required command: $1"
-    exit 1
-  fi
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+BIN_PATH="$ROOT/bin/$RUST_BIN"
+EXT_DIR="$ROOT/app/chrome-extension/.output/chrome-mv3"
+SERVICE_CMD=("$BIN_PATH" serve)
+
+# ---- helpers -------------------------------------------------------------------------------
+EXTENSION_ID=""
+UNINSTALL=0
+SKIP_BUILD=0
+DRY_RUN=0
+
+info() { printf '\033[34m==>\033[0m %s\n' "$*"; }
+ok() { printf '\033[32m ok\033[0m %s\n' "$*"; }
+warn() { printf '\033[33mwarn\033[0m %s\n' "$*" >&2; }
+die() {
+  printf '\033[31merror\033[0m %s\n' "$*" >&2
+  exit 1
 }
 
-cmd_build() {
-  require_cmd node
-  require_cmd pnpm
+usage() {
+  sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  cat <<'EOF'
+Options:
+  --extension-id ID  Extension id allowed to talk to the host (default: id Chrome assigns to
+                     the unpacked build at app/chrome-extension/.output/chrome-mv3)
+  --skip-build       Reuse existing build output
+  --dry-run          Print what would be done; change nothing
+  --uninstall        Stop and remove the service, native-messaging manifest and bin/ binary
+EOF
+}
 
-  info "Installing workspace dependencies (pnpm)"
-  pnpm config set enable-pre-post-scripts true >/dev/null 2>&1 || true
-  # Ignore native-server postinstall failure: it runs before dist/ exists.
-  (cd "$ROOT" && pnpm install) || warn "pnpm install reported errors (safe to ignore if only native-server postinstall failed)"
-
-  info "Supplying prebuilt WASM (skips Rust toolchain)"
-  mkdir -p "$WASM_PKG"
-  if [ -f "${WASM_PREBUILT}/simd_math.js" ] && [ -f "${WASM_PREBUILT}/simd_math_bg.wasm" ]; then
-    cp "${WASM_PREBUILT}/simd_math.js" "${WASM_PREBUILT}/simd_math_bg.wasm" "$WASM_PKG/"
-    ok "Copied prebuilt WASM from release snapshot"
+run() {
+  if ((DRY_RUN)); then
+    printf '   + %s\n' "$*"
   else
-    warn "No prebuilt WASM found; install Rust + wasm-pack and run 'pnpm build:wasm' manually"
+    "$@"
   fi
-
-  info "Building shared package"
-  (cd "$ROOT" && pnpm build:shared)
-
-  info "Building native-server (bridge)"
-  (cd "$ROOT" && pnpm build:native)
-
-  info "Copying WASM into extension workers"
-  (cd "$ROOT" && pnpm copy:wasm) || true
-
-  info "Building Chrome extension"
-  (cd "$ROOT" && pnpm build:extension)
-
-  ok "Build complete"
-  echo
-  echo "Extension folder: $EXT_OUT"
-  echo "Bridge dist:      $BRIDGE_DIST"
-  echo
-  echo "Next:"
-  echo "  1. chrome://extensions → enable Developer mode → Load unpacked → select:"
-  echo "       $EXT_OUT"
-  echo "  2. Copy the extension ID shown there"
-  echo "  3. Run:"
-  echo "       $0 register <EXT_ID>"
 }
 
-cmd_register() {
-  local ext_id="${1:-}"
-  if [ -z "$ext_id" ]; then
-    err "Missing extension ID"
-    echo "Usage: $0 register <EXT_ID>"
-    exit 1
+# write_file PATH < content
+write_file() {
+  local path="$1" content
+  content="$(cat)"
+  if ((DRY_RUN)); then
+    printf '   + write %s:\n' "$path"
+    printf '%s\n' "$content" | sed 's/^/     /'
+    return
   fi
-  if [ ! -f "${BRIDGE_DIST}/cli.js" ]; then
-    err "Bridge not built yet. Run: $0 build"
-    exit 1
-  fi
-
-  info "Registering native messaging host for extension ID: $ext_id"
-  node "${BRIDGE_DIST}/cli.js" register --extension-id "$ext_id"
-
-  ok "Registration complete"
-  echo
-  echo "Now:"
-  echo "  1. Fully quit Chrome (Cmd+Q on macOS) and re-open it"
-  echo "  2. Open the extension popup → click Connect"
-  echo "  3. Add this to your MCP client config:"
-  echo
-  echo '      {'
-  echo '        "mcpServers": {'
-  echo '          "chrome-mcp": {'
-  echo '            "type": "http",'
-  echo '            "url": "http://127.0.0.1:12306/mcp"'
-  echo '          }'
-  echo '        }'
-  echo '      }'
+  mkdir -p "$(dirname "$path")"
+  printf '%s\n' "$content" >"$path.tmp.$$"
+  mv -f "$path.tmp.$$" "$path"
 }
 
-cmd_unregister() {
-  info "Removing native messaging manifest"
-  local manifest_paths=()
-  case "$(uname -s)" in
-    Darwin)
-      manifest_paths+=("$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts/com.chromemcp.nativehost.json")
-      manifest_paths+=("$HOME/Library/Google/Chrome/NativeMessagingHosts/com.chromemcp.nativehost.json")
+remove_file() {
+  if [ -e "$1" ]; then
+    run rm -f "$1"
+    ok "removed $1"
+  fi
+}
+
+xml_escape() {
+  local s="$1"
+  s="${s//&/&amp;}"
+  s="${s//</&lt;}"
+  s="${s//>/&gt;}"
+  printf '%s' "$s"
+}
+
+join_by() {
+  local sep="$1" out="$2"
+  shift 2 || return 0
+  for x in "$@"; do out+="$sep$x"; done
+  printf '%s' "$out"
+}
+
+need() { command -v "$1" >/dev/null 2>&1 || die "$1 not found. $2"; }
+
+# ---- args / platform -----------------------------------------------------------------------
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --extension-id)
+      [ $# -ge 2 ] || die "--extension-id needs a value"
+      EXTENSION_ID="$2"
+      shift 2
       ;;
-    Linux)
-      manifest_paths+=("$HOME/.config/google-chrome/NativeMessagingHosts/com.chromemcp.nativehost.json")
+    --extension-id=*)
+      EXTENSION_ID="${1#*=}"
+      shift
       ;;
+    --uninstall)
+      UNINSTALL=1
+      shift
+      ;;
+    --skip-build)
+      SKIP_BUILD=1
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h | --help)
+      usage || true
+      exit 0
+      ;;
+    *) die "unknown option: $1 (see --help)" ;;
   esac
-  for p in "${manifest_paths[@]}"; do
-    if [ -f "$p" ]; then
-      rm -f "$p"
-      ok "Removed $p"
+done
+
+if [ -n "$EXTENSION_ID" ] && ! [[ "$EXTENSION_ID" =~ ^[a-p]{32}$ ]]; then
+  die "invalid extension id '$EXTENSION_ID' (expected 32 letters a-p)"
+fi
+
+# Chromium browsers as "Name|profile dir". The host manifest goes in <profile dir>/NativeMessagingHosts.
+# Google Chrome is always registered; the others only when their profile dir exists.
+case "$(uname -s)" in
+  Darwin)
+    OS=macos
+    base="$HOME/Library/Application Support"
+    BROWSERS=(
+      "Google Chrome|$base/Google/Chrome"
+      "Google Chrome Beta|$base/Google/Chrome Beta"
+      "Google Chrome Canary|$base/Google/Chrome Canary"
+      "Microsoft Edge|$base/Microsoft Edge"
+      "Brave|$base/BraveSoftware/Brave-Browser"
+      "Chromium|$base/Chromium"
+    )
+    PLIST="$HOME/Library/LaunchAgents/$SERVICE_LABEL.plist"
+    LOG_FILE="$HOME/Library/Logs/mcp-chrome/serve.log"
+    ;;
+  Linux)
+    OS=linux
+    base="${XDG_CONFIG_HOME:-$HOME/.config}"
+    BROWSERS=(
+      "Google Chrome|$base/google-chrome"
+      "Google Chrome Beta|$base/google-chrome-beta"
+      "Google Chrome Dev|$base/google-chrome-unstable"
+      "Microsoft Edge|$base/microsoft-edge"
+      "Brave|$base/BraveSoftware/Brave-Browser"
+      "Chromium|$base/chromium"
+    )
+    UNIT_FILE="$base/systemd/user/$SERVICE_UNIT"
+    ;;
+  *) die "unsupported OS $(uname -s): use scripts/install.ps1 on Windows" ;;
+esac
+
+# ---- service management --------------------------------------------------------------------
+launchd_loaded() { launchctl print "gui/$(id -u)/$1" >/dev/null 2>&1; }
+launchd_stop() { launchctl bootout "gui/$(id -u)/$1" >/dev/null 2>&1 || true; }
+
+# Stop and delete LaunchAgents with the given labels.
+launchd_remove() {
+  local label plist
+  for label in "$@"; do
+    plist="$HOME/Library/LaunchAgents/$label.plist"
+    if [ -e "$plist" ] || launchd_loaded "$label"; then
+      info "Removing LaunchAgent $label"
+      run launchd_stop "$label"
+      remove_file "$plist"
     fi
   done
-  ok "Unregistered"
 }
 
-main() {
-  local action="${1:-}"
-  case "$action" in
-    build) cmd_build ;;
-    register) shift; cmd_register "${1:-}" ;;
-    unregister) cmd_unregister ;;
-    all) shift; cmd_build; cmd_register "${1:-}" ;;
-    *)
-      cat <<EOF
-Chrome MCP Server — self-build installer
+service_uninstall() {
+  if [ "$OS" = macos ]; then
+    launchd_remove "$SERVICE_LABEL" "${LEGACY_LABELS[@]}"
+  elif [ -e "$UNIT_FILE" ]; then
+    run systemctl --user disable --now "$SERVICE_UNIT" || true
+    remove_file "$UNIT_FILE"
+    run systemctl --user daemon-reload
+  fi
+}
 
-Usage:
-  $0 build                Install deps + build everything
-  $0 register <EXT_ID>    Register native host for the given extension ID
-  $0 all <EXT_ID>         build + register
-  $0 unregister           Remove the native messaging manifest
+service_install() {
+  local a
+  if [ "$OS" = macos ]; then
+    launchd_remove "${LEGACY_LABELS[@]}"
 
-Typical flow:
-  $0 build
-  # Load app/chrome-extension/.output/chrome-mv3 in chrome://extensions
-  # Copy the extension ID
-  $0 register abc123...
+    local args=""
+    for a in "${SERVICE_CMD[@]}"; do
+      [ -n "$args" ] && args+=$'\n'
+      args+="		<string>$(xml_escape "$a")</string>"
+    done
+    run mkdir -p "$(dirname "$LOG_FILE")"
+    write_file "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>KeepAlive</key>
+	<true/>
+	<key>Label</key>
+	<string>$SERVICE_LABEL</string>
+	<key>LowPriorityIO</key>
+	<true/>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>ProgramArguments</key>
+	<array>
+$args
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>$(xml_escape "$LOG_FILE")</string>
+	<key>StandardOutPath</key>
+	<string>$(xml_escape "$LOG_FILE")</string>
+</dict>
+</plist>
 EOF
-      [ -z "$action" ] && exit 1 || exit 0
+    run launchd_stop "$SERVICE_LABEL"
+    run launchctl bootstrap "gui/$(id -u)" "$PLIST"
+    ok "LaunchAgent $SERVICE_LABEL running (log: $LOG_FILE)"
+  else
+    need systemctl "A systemd user session is required to run the background service."
+    local exec_start=""
+    for a in "${SERVICE_CMD[@]}"; do
+      exec_start+="${exec_start:+ }\"${a//\"/\\\"}\""
+    done
+    write_file "$UNIT_FILE" <<EOF
+[Unit]
+Description=mcp-chrome MCP server
+
+[Service]
+ExecStart=$exec_start
+Restart=always
+RestartSec=2
+Nice=10
+IOSchedulingClass=idle
+
+[Install]
+WantedBy=default.target
+EOF
+    run systemctl --user daemon-reload
+    run systemctl --user enable "$SERVICE_UNIT"
+    run systemctl --user restart "$SERVICE_UNIT"
+    ok "systemd user unit $SERVICE_UNIT running (logs: journalctl --user -u $SERVICE_UNIT)"
+    if command -v loginctl >/dev/null 2>&1 &&
+      [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)" != yes ]; then
+      warn "the service stops when you log out; to keep it running: loginctl enable-linger $(id -un)"
+    fi
+  fi
+}
+
+# ---- uninstall -----------------------------------------------------------------------------
+if ((UNINSTALL)); then
+  info "Uninstalling mcp-chrome"
+  service_uninstall
+  for entry in "${BROWSERS[@]}"; do remove_file "${entry#*|}/NativeMessagingHosts/$HOST_NAME.json"; done
+  remove_file "$BIN_PATH"
+  ok "Uninstalled. Remove the extension from chrome://extensions yourself."
+  exit 0
+fi
+
+# ---- prerequisites -------------------------------------------------------------------------
+if [ -x "$HOME/.cargo/bin/cargo" ]; then PATH="$HOME/.cargo/bin:$PATH"; fi
+need node "Install Node.js >= 22.18."
+need pnpm "Install pnpm: npm install -g pnpm (or corepack enable)."
+need cargo "Install Rust: https://rustup.rs"
+# 22.18: built-in TypeScript type stripping, used by the Rust build script.
+node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 18) ? 0 : 1)' ||
+  die "Node.js >= 22.18 required (found $(node --version))"
+[ -f "$ROOT/$RUST_CRATE/Cargo.toml" ] || die "Rust crate not found: $ROOT/$RUST_CRATE"
+
+if [ "$OS" = macos ]; then
+  case "$ROOT/" in
+    "$HOME/Desktop/"* | "$HOME/Documents/"* | "$HOME/Downloads/"*)
+      warn "repo is under a macOS privacy-protected folder; Chrome and launchd may be denied access. Move it elsewhere (e.g. ~/mcp-chrome) if the extension cannot connect."
       ;;
   esac
-}
+fi
 
-main "$@"
+# ---- build ---------------------------------------------------------------------------------
+if ((SKIP_BUILD)); then
+  info "Skipping build (--skip-build)"
+else
+  cd "$ROOT"
+  info "Installing workspace dependencies"
+  run pnpm install --ignore-scripts
+  info "Building packages/shared"
+  run pnpm --filter chrome-mcp-shared build
+  info "Building extension"
+  run pnpm --filter chrome-mcp-server build
+  # build.rs runs node to embed TOOL_SCHEMAS from packages/shared/src/tools.ts.
+  info "Building $RUST_BIN ($RUST_CRATE)"
+  run cargo build --release --manifest-path "$ROOT/$RUST_CRATE/Cargo.toml"
+fi
+
+BUILT="$ROOT/$RUST_CRATE/target/release/$RUST_BIN"
+if ((!DRY_RUN)); then
+  [ -x "$BUILT" ] || die "binary not found: $BUILT (run without --skip-build)"
+  [ -f "$EXT_DIR/manifest.json" ] || die "extension build not found: $EXT_DIR"
+fi
+
+# Replace via rename: a running service keeps its old inode, and macOS does not kill it for a
+# signed executable modified in place.
+info "Installing $BIN_PATH"
+run mkdir -p "$ROOT/bin"
+run cp "$BUILT" "$BIN_PATH.new"
+run chmod 755 "$BIN_PATH.new"
+run mv -f "$BIN_PATH.new" "$BIN_PATH"
+
+# ---- native-messaging manifest -------------------------------------------------------------
+if [ -z "$EXTENSION_ID" ]; then
+  # Chrome derives an unpacked extension's id from manifest.json "key" if present, otherwise
+  # from its absolute path: first 32 hex chars of sha256, mapped 0-9a-f -> a-p.
+  EXTENSION_ID="$(node -e '
+    const fs = require("fs"), crypto = require("crypto");
+    const dir = process.argv[1];
+    let key;
+    try { key = JSON.parse(fs.readFileSync(dir + "/manifest.json", "utf8")).key; } catch {}
+    const input = key ? Buffer.from(key, "base64") : Buffer.from(dir);
+    const hex = crypto.createHash("sha256").update(input).digest("hex").slice(0, 32);
+    process.stdout.write(hex.replace(/./g, (c) => "abcdefghijklmnop"[parseInt(c, 16)]));
+  ' "$EXT_DIR")"
+fi
+
+MANIFEST_JSON="$(node -e '
+  const [name, path, id] = process.argv.slice(1);
+  const manifest = {
+    name,
+    description: "mcp-chrome native messaging host",
+    path,
+    type: "stdio",
+    allowed_origins: ["chrome-extension://" + id + "/"],
+  };
+  console.log(JSON.stringify(manifest, null, 2));
+' "$HOST_NAME" "$BIN_PATH" "$EXTENSION_ID")"
+
+REGISTERED=()
+for entry in "${BROWSERS[@]}"; do
+  name="${entry%%|*}" dir="${entry#*|}"
+  if [ "$name" = "Google Chrome" ] || [ -d "$dir" ]; then
+    write_file "$dir/NativeMessagingHosts/$HOST_NAME.json" <<<"$MANIFEST_JSON"
+    REGISTERED+=("$name")
+  fi
+done
+ok "native host registered for: $(join_by ", " "${REGISTERED[@]}") (extension $EXTENSION_ID)"
+
+# ---- service -------------------------------------------------------------------------------
+info "Installing background service: ${SERVICE_CMD[*]}"
+service_install
+
+cat <<EOF
+
+Done.
+
+1. In each browser above open chrome://extensions (edge://extensions, brave://extensions),
+   enable Developer mode, click "Load unpacked" and pick:
+     $EXT_DIR
+   The extension must be loaded in every browser you want to use, separately.
+   Its id must be $EXTENSION_ID; if the browser shows another id, re-run with --extension-id <id>.
+2. Restart the browser if it was already running, then click Connect in the extension popup.
+3. Add the server to your MCP client:
+     {"mcpServers":{"chrome-mcp":{"type":"http","url":"$MCP_URL"}}}
+   Claude Code: claude mcp add --scope user --transport http chrome-mcp $MCP_URL
+EOF

@@ -39,11 +39,7 @@ class NetworkRequestTool extends BaseBrowserToolExecutor {
     }
 
     try {
-      const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!tabs[0]?.id) {
-        return createErrorResponse('No active tab found or tab has no ID.');
-      }
-      const activeTabId = tabs[0].id;
+      const activeTabId = (await this.resolveTab(args as any)).id!;
 
       // Ensure content script is available in the target tab
       await this.injectContentScript(activeTabId, ['inject-scripts/network-helper.js']);

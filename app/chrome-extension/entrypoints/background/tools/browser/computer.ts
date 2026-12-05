@@ -8,6 +8,7 @@ import { keyboardTool } from './keyboard';
 import { screenshotTool } from './screenshot';
 import { screenshotContextManager, scaleCoordinates } from '@/utils/screenshot-context';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
+import { parseChord, pressKey, sendFor } from './cdp-keys';
 import {
   captureFrameOnAction,
   isAutoCaptureActive,
@@ -137,86 +138,6 @@ class CDPHelper {
     for (const m of mods) mask |= map[m] || 0;
     return mask;
   }
-
-  // Enhanced key mapping for common non-character keys
-  private static KEY_ALIASES: Record<string, { key: string; code?: string; text?: string }> = {
-    enter: { key: 'Enter', code: 'Enter' },
-    return: { key: 'Enter', code: 'Enter' },
-    backspace: { key: 'Backspace', code: 'Backspace' },
-    delete: { key: 'Delete', code: 'Delete' },
-    tab: { key: 'Tab', code: 'Tab' },
-    escape: { key: 'Escape', code: 'Escape' },
-    esc: { key: 'Escape', code: 'Escape' },
-    space: { key: ' ', code: 'Space', text: ' ' },
-    pageup: { key: 'PageUp', code: 'PageUp' },
-    pagedown: { key: 'PageDown', code: 'PageDown' },
-    home: { key: 'Home', code: 'Home' },
-    end: { key: 'End', code: 'End' },
-    arrowup: { key: 'ArrowUp', code: 'ArrowUp' },
-    arrowdown: { key: 'ArrowDown', code: 'ArrowDown' },
-    arrowleft: { key: 'ArrowLeft', code: 'ArrowLeft' },
-    arrowright: { key: 'ArrowRight', code: 'ArrowRight' },
-  };
-
-  private static resolveKeyDef(token: string): { key: string; code?: string; text?: string } {
-    const t = (token || '').toLowerCase();
-    if (this.KEY_ALIASES[t]) return this.KEY_ALIASES[t];
-    if (/^f([1-9]|1[0-2])$/.test(t)) {
-      return { key: t.toUpperCase(), code: t.toUpperCase() };
-    }
-    if (t.length === 1) {
-      const upper = t.toUpperCase();
-      return { key: upper, code: `Key${upper}`, text: t };
-    }
-    return { key: token };
-  }
-
-  static async dispatchSimpleKey(tabId: number, token: string) {
-    const def = this.resolveKeyDef(token);
-    if (def.text && def.text.length === 1) {
-      await this.insertText(tabId, def.text);
-      return;
-    }
-    await this.send(tabId, 'Input.dispatchKeyEvent', {
-      type: 'rawKeyDown',
-      key: def.key,
-      code: def.code,
-    });
-    await this.send(tabId, 'Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key: def.key,
-      code: def.code,
-    });
-  }
-
-  static async dispatchKeyChord(tabId: number, chord: string) {
-    const parts = chord.split('+');
-    const modifiers: string[] = [];
-    let keyToken = '';
-    for (const pRaw of parts) {
-      const p = pRaw.trim().toLowerCase();
-      if (
-        ['ctrl', 'control', 'alt', 'shift', 'cmd', 'meta', 'command', 'win', 'windows'].includes(p)
-      )
-        modifiers.push(p);
-      else keyToken = pRaw.trim();
-    }
-    const mask = this.modifierMask(modifiers);
-    const def = this.resolveKeyDef(keyToken);
-    await this.send(tabId, 'Input.dispatchKeyEvent', {
-      type: 'rawKeyDown',
-      key: def.key,
-      code: def.code,
-      text: def.text,
-      modifiers: mask,
-    });
-    await this.send(tabId, 'Input.dispatchKeyEvent', {
-      type: 'keyUp',
-      key: def.key,
-      code: def.code,
-      modifiers: mask,
-    });
-  }
 }
 
 class ComputerTool extends BaseBrowserToolExecutor {
@@ -227,8 +148,7 @@ class ComputerTool extends BaseBrowserToolExecutor {
     if (!params.action) return createErrorResponse('Action parameter is required');
 
     try {
-      const explicit = await this.tryGetTab(args.tabId);
-      const tab = explicit || (await this.getActiveTabOrThrowInWindow(args.windowId));
+      const tab = await this.resolveTab(args);
       if (!tab.id)
         return createErrorResponse(ERROR_MESSAGES.TAB_NOT_FOUND + ': Active tab has no ID');
 
@@ -373,7 +293,7 @@ class ComputerTool extends BaseBrowserToolExecutor {
               ref: params.ref,
             });
             if (resolved && resolved.success) {
-              coord = project({ x: resolved.center.x, y: resolved.center.y });
+              coord = { x: resolved.center.x, y: resolved.center.y }; // already viewport CSS px: never project
               resolvedBy = 'ref';
             }
           } else if (params.selector) {
@@ -399,12 +319,12 @@ class ComputerTool extends BaseBrowserToolExecutor {
                   ref: resolvedRef,
                 });
                 if (reResolved && reResolved.success) {
-                  coord = project({ x: reResolved.center.x, y: reResolved.center.y });
+                  coord = { x: reResolved.center.x, y: reResolved.center.y }; // already viewport CSS px: never project
                 } else {
-                  coord = project({ x: ensured.center.x, y: ensured.center.y });
+                  coord = { x: ensured.center.x, y: ensured.center.y }; // already viewport CSS px: never project
                 }
               } else {
-                coord = project({ x: ensured.center.x, y: ensured.center.y });
+                coord = { x: ensured.center.x, y: ensured.center.y }; // already viewport CSS px: never project
               }
               resolvedBy = 'selector';
             }
@@ -500,6 +420,8 @@ class ComputerTool extends BaseBrowserToolExecutor {
         if (params.ref) {
           // Prefer DOM click via ref
           const domResult = await clickTool.execute({
+            tabId: tab.id,
+            windowId: tab.windowId,
             ref: params.ref,
             waitForNavigation: false,
             timeout: TIMEOUTS.DEFAULT_WAIT * 5,
@@ -511,6 +433,8 @@ class ComputerTool extends BaseBrowserToolExecutor {
         if (params.selector) {
           // Support selector-based click
           const domResult = await clickTool.execute({
+            tabId: tab.id,
+            windowId: tab.windowId,
             selector: params.selector,
             selectorType: params.selectorType,
             frameId: params.frameId,
@@ -547,6 +471,8 @@ class ComputerTool extends BaseBrowserToolExecutor {
         const coord = project(params.coordinates)!;
         // Prefer DOM path via existing click tool
         const domResult = await clickTool.execute({
+          tabId: tab.id,
+          windowId: tab.windowId,
           coordinates: coord,
           waitForNavigation: false,
           timeout: TIMEOUTS.DEFAULT_WAIT * 5,
@@ -636,7 +562,7 @@ class ComputerTool extends BaseBrowserToolExecutor {
               ref: params.ref,
             });
             if (resolved && resolved.success) {
-              coord = project({ x: resolved.center.x, y: resolved.center.y })!;
+              coord = { x: resolved.center.x, y: resolved.center.y }; // already viewport CSS px: never project
             }
           } catch (e) {
             // ignore and use provided coordinates
@@ -656,7 +582,7 @@ class ComputerTool extends BaseBrowserToolExecutor {
               params.frameId,
             );
             if (ensured && ensured.success) {
-              coord = project({ x: ensured.center.x, y: ensured.center.y })!;
+              coord = { x: ensured.center.x, y: ensured.center.y }; // already viewport CSS px: never project
             }
           } catch (e) {
             // ignore
@@ -779,7 +705,7 @@ class ComputerTool extends BaseBrowserToolExecutor {
               ref: params.startRef,
             });
             if (resolved && resolved.success)
-              start = project({ x: resolved.center.x, y: resolved.center.y })!;
+              start = { x: resolved.center.x, y: resolved.center.y }; // viewport CSS px
           } catch {
             // ignore
           }
@@ -790,8 +716,7 @@ class ComputerTool extends BaseBrowserToolExecutor {
               action: TOOL_MESSAGE_TYPES.RESOLVE_REF,
               ref: params.ref,
             });
-            if (resolved && resolved.success)
-              end = project({ x: resolved.center.x, y: resolved.center.y })!;
+            if (resolved && resolved.success) end = { x: resolved.center.x, y: resolved.center.y }; // viewport CSS px
           } catch {
             // ignore
           }
@@ -856,7 +781,7 @@ class ComputerTool extends BaseBrowserToolExecutor {
               ref: params.ref,
             });
             if (resolved && resolved.success)
-              coord = project({ x: resolved.center.x, y: resolved.center.y })!;
+              coord = { x: resolved.center.x, y: resolved.center.y }; // already viewport CSS px: never project
           } catch {
             // ignore
           }
@@ -932,6 +857,8 @@ class ComputerTool extends BaseBrowserToolExecutor {
           // Optional focus via ref before typing
           if (params.ref) {
             await clickTool.execute({
+              tabId: tab.id,
+              windowId: tab.windowId,
               ref: params.ref,
               waitForNavigation: false,
               timeout: TIMEOUTS.DEFAULT_WAIT * 5,
@@ -958,6 +885,8 @@ class ComputerTool extends BaseBrowserToolExecutor {
           await CDPHelper.detach(tab.id);
           // Fallback to DOM-based keyboard tool
           const res = await keyboardTool.execute({
+            tabId: tab.id,
+            windowId: tab.windowId,
             keys: params.text.split('').join(','),
             delay: 0,
             selector: undefined,
@@ -971,10 +900,13 @@ class ComputerTool extends BaseBrowserToolExecutor {
         }
         // Reuse existing fill tool to leverage robust DOM event behavior
         const res = await fillTool.execute({
+          tabId: tab.id,
+          windowId: tab.windowId,
           selector: params.selector as any,
           selectorType: params.selectorType as any,
           ref: params.ref as any,
           value: params.value as any,
+          frameId: params.frameId,
         } as any);
         return res;
       }
@@ -994,6 +926,8 @@ class ComputerTool extends BaseBrowserToolExecutor {
           }
           try {
             const r = await fillTool.execute({
+              tabId: tab.id,
+              windowId: tab.windowId,
               ref: item.ref as any,
               value: item.value as any,
             } as any);
@@ -1038,37 +972,58 @@ class ComputerTool extends BaseBrowserToolExecutor {
           // Optional focus via ref before key events
           if (params.ref) {
             await clickTool.execute({
+              tabId: tab.id,
+              windowId: tab.windowId,
               ref: params.ref,
               waitForNavigation: false,
               timeout: TIMEOUTS.DEFAULT_WAIT * 5,
             });
           }
+        } catch {
+          // focusing is best-effort
+        }
+        for (const t of tokens) {
+          if (!parseChord(t)) return createErrorResponse(`Invalid key or key combination: "${t}"`);
+        }
+        try {
           await CDPHelper.attach(tab.id);
-          for (let i = 0; i < repeat; i++) {
-            for (const t of tokens) {
-              if (t.includes('+')) await CDPHelper.dispatchKeyChord(tab.id, t);
-              else await CDPHelper.dispatchSimpleKey(tab.id, t);
-            }
-          }
-          await CDPHelper.detach(tab.id);
-          return {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify({ success: true, action: 'key', keys: tokens, repeat }),
-              },
-            ],
-            isError: false,
-          };
-        } catch (e) {
-          await CDPHelper.detach(tab.id);
-          // Fallback to DOM keyboard simulation (comma-separated combinations)
+        } catch {
+          // Debugger unavailable (e.g. refused): DOM keyboard simulation instead. Nothing has
+          // been sent yet, so this cannot double-type.
           const keysStr = tokens.join(',');
           const repeatedKeys =
             repeat === 1 ? keysStr : Array.from({ length: repeat }, () => keysStr).join(',');
-          const res = await keyboardTool.execute({ keys: repeatedKeys });
-          return res;
+          return await keyboardTool.execute({
+            keys: repeatedKeys,
+            tabId: tab.id,
+            windowId: tab.windowId,
+          });
         }
+        let sent = 0;
+        try {
+          const send = sendFor(tab.id);
+          for (let i = 0; i < repeat; i++) {
+            for (const t of tokens) {
+              await pressKey(send, t);
+              sent++;
+            }
+          }
+        } catch (e) {
+          return createErrorResponse(
+            `key action stopped after ${sent} of ${tokens.length * repeat} key presses: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        } finally {
+          await CDPHelper.detach(tab.id);
+        }
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ success: true, action: 'key', keys: tokens, repeat }),
+            },
+          ],
+          isError: false,
+        };
       }
       case 'wait': {
         const hasTextCondition =
@@ -1280,6 +1235,8 @@ class ComputerTool extends BaseBrowserToolExecutor {
       case 'screenshot': {
         // Reuse existing screenshot tool; it already supports base64 save option
         const result = await screenshotTool.execute({
+          tabId: tab.id,
+          windowId: tab.windowId,
           name: 'computer',
           storeBase64: true,
           fullPage: false,

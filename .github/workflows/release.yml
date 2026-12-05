@@ -1,0 +1,161 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # Keep in sync with ci.yml.
+  RUST_CRATE: app/mcp-chrome-rs
+  RUST_BIN: mcp-chrome
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  extension:
+    name: Extension zip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm --filter chrome-mcp-shared build
+      - run: pnpm --filter chrome-mcp-server exec wxt prepare
+      - run: pnpm --filter chrome-mcp-server exec wxt zip
+      - name: Rename zip
+        run: |
+          mkdir -p dist
+          zips=(app/chrome-extension/.output/*-chrome.zip)
+          cp "${zips[0]}" "dist/mcp-chrome-extension-${GITHUB_REF_NAME}.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: extension
+          path: dist/*
+          if-no-files-found: error
+
+  binary:
+    name: Binary (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # Two targets on one runner are combined into a universal binary with lipo.
+          - name: macos-universal
+            os: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+          # musl: fully static, runs on any distro regardless of glibc version.
+          - name: linux-x86_64
+            os: ubuntu-latest
+            targets: x86_64-unknown-linux-musl
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            targets: aarch64-unknown-linux-musl
+          - name: windows-x86_64
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
+          # Cross-compiled with the MSVC ARM64 tools that ship on the windows-latest image.
+          - name: windows-arm64
+            os: windows-latest
+            targets: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+
+      - name: musl tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+
+      # build.rs runs `node` (>= 22.18, built-in TS type stripping) to read TOOL_SCHEMAS
+      # from packages/shared/src/tools.ts; its only import is type-only, so no pnpm install.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Build
+        working-directory: ${{ env.RUST_CRATE }}
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          for t in ${TARGETS//,/ }; do
+            cargo build --release --locked --target "$t"
+          done
+
+      - name: Package
+        env:
+          NAME: ${{ matrix.name }}
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          stage="${RUST_BIN}-${GITHUB_REF_NAME}-${NAME}"
+          out="${RUST_CRATE}/target"
+          mkdir -p "dist" "$stage"
+          cp LICENSE "$stage/"
+          case "$NAME" in
+            macos-universal)
+              lipo -create -output "$stage/${RUST_BIN}" \
+                "$out/aarch64-apple-darwin/release/${RUST_BIN}" \
+                "$out/x86_64-apple-darwin/release/${RUST_BIN}"
+              lipo -info "$stage/${RUST_BIN}"
+              ;;
+            windows-*)
+              cp "$out/${TARGETS}/release/${RUST_BIN}.exe" "$stage/"
+              ;;
+            *)
+              cp "$out/${TARGETS}/release/${RUST_BIN}" "$stage/"
+              file "$stage/${RUST_BIN}"
+              ;;
+          esac
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -tzip "dist/${stage}.zip" "./${stage}/*" >/dev/null
+          else
+            chmod +x "$stage/${RUST_BIN}"
+            tar -czf "dist/${stage}.tar.gz" "$stage"
+          fi
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: [extension, binary]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag

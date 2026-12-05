@@ -1,8 +1,14 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
+import { openAgentTab } from '../agent-workspace';
 import { TOOL_NAMES } from 'chrome-mcp-shared';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
-import { consoleBuffer, BufferedConsoleMessage, BufferedConsoleException } from './console-buffer';
+import {
+  consoleBuffer,
+  BufferedConsoleMessage,
+  BufferedConsoleException,
+  normalizeLevels,
+} from './console-buffer';
 
 const DEFAULT_MAX_MESSAGES = 100;
 
@@ -23,6 +29,9 @@ interface ConsoleToolParams {
   pattern?: string;
   onlyErrors?: boolean;
   limit?: number;
+  // Level and time filters (#253)
+  levels?: string[]; // e.g. ['error', 'warning']; takes precedence over onlyErrors
+  since?: number; // only return entries with timestamp strictly greater than this
 }
 
 interface ConsoleMessage {
@@ -97,21 +106,43 @@ function isErrorLevel(level?: string): boolean {
 
 function applyResultFilters(
   result: ConsoleResult,
-  options: { pattern?: RegExp; onlyErrors?: boolean; includeExceptions: boolean },
+  options: {
+    pattern?: RegExp;
+    onlyErrors?: boolean;
+    includeExceptions: boolean;
+    levels?: string[];
+    since?: number;
+  },
 ): ConsoleResult {
   const { pattern, onlyErrors = false, includeExceptions } = options;
+  const levelSet = normalizeLevels(options.levels);
+  const sinceTs =
+    typeof options.since === 'number' && Number.isFinite(options.since) ? options.since : null;
 
   let messages = result.messages;
-  if (onlyErrors) {
+  // levels takes precedence over the coarse onlyErrors flag (#253).
+  if (levelSet) {
+    messages = messages.filter((m) => levelSet.has((m.level || '').toLowerCase()));
+  } else if (onlyErrors) {
     messages = messages.filter((m) => isErrorLevel(m.level));
+  }
+  if (sinceTs !== null) {
+    messages = messages.filter((m) => m.timestamp > sinceTs);
   }
   if (pattern) {
     messages = messages.filter((m) => matchesPattern(pattern, m.text || ''));
   }
 
-  let exceptions = includeExceptions ? result.exceptions : [];
-  if (includeExceptions && pattern) {
-    exceptions = exceptions.filter((e) => matchesPattern(pattern, e.text || ''));
+  // Exceptions carry no level; only drop them when restricting to non-error levels.
+  const exceptionsAllowedByLevels = !levelSet || levelSet.has('error') || levelSet.has('assert');
+  let exceptions = includeExceptions && exceptionsAllowedByLevels ? result.exceptions : [];
+  if (exceptions.length) {
+    if (sinceTs !== null) {
+      exceptions = exceptions.filter((e) => e.timestamp > sinceTs);
+    }
+    if (pattern) {
+      exceptions = exceptions.filter((e) => matchesPattern(pattern, e.text || ''));
+    }
   }
 
   return {
@@ -157,6 +188,8 @@ class ConsoleTool extends BaseBrowserToolExecutor {
       pattern,
       onlyErrors = false,
       limit,
+      levels,
+      since,
     } = args;
 
     let targetTab: chrome.tabs.Tab;
@@ -174,22 +207,15 @@ class ConsoleTool extends BaseBrowserToolExecutor {
     try {
       if (typeof tabId === 'number') {
         // Use explicit tab
-        const t = await chrome.tabs.get(tabId);
+        const t = await this.getTabOrThrow(tabId);
         if (!t?.id) return createErrorResponse('Failed to identify target tab.');
         targetTab = t;
       } else if (url) {
         // Navigate to the specified URL
         targetTab = await this.navigateToUrl(url, background === true, windowId);
       } else {
-        // Use current active tab
-        const [activeTab] =
-          typeof windowId === 'number'
-            ? await chrome.tabs.query({ active: true, windowId })
-            : await chrome.tabs.query({ active: true, currentWindow: true });
-        if (!activeTab?.id) {
-          return createErrorResponse('No active tab found and no URL provided.');
-        }
-        targetTab = activeTab;
+        // Agent's current tab (or the active tab of windowId)
+        targetTab = await this.resolveTab({ windowId });
       }
 
       if (!targetTab?.id) {
@@ -233,6 +259,8 @@ class ConsoleTool extends BaseBrowserToolExecutor {
           onlyErrors,
           limit: effectiveLimit,
           includeExceptions,
+          levels,
+          since,
         });
 
         if (!read) {
@@ -292,6 +320,8 @@ class ConsoleTool extends BaseBrowserToolExecutor {
         pattern: compiledPattern,
         onlyErrors,
         includeExceptions,
+        levels,
+        since,
       });
 
       return {
@@ -328,7 +358,10 @@ class ConsoleTool extends BaseBrowserToolExecutor {
       // Create new tab with the URL
       const createInfo: chrome.tabs.CreateProperties = { url, active: background ? false : true };
       if (typeof windowId === 'number') createInfo.windowId = windowId;
-      const newTab = await chrome.tabs.create(createInfo);
+      const newTab =
+        background && typeof windowId !== 'number'
+          ? await openAgentTab(url)
+          : await chrome.tabs.create(createInfo);
       // Wait for tab to be ready
       await this.waitForTabReady(newTab.id!);
       return newTab;

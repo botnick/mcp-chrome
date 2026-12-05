@@ -2,6 +2,46 @@ import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from 'chrome-mcp-shared';
 import { captureFrameOnAction, isAutoCaptureActive } from './gif-recorder';
+import { buildUrlPatterns, normalizeNavigateUrl } from '../tool-guards';
+import { getAgentTab, isAgentGroupTab, openAgentTab, setAgentTab } from '../agent-workspace';
+
+/**
+ * chrome.tabs.query with match patterns. One invalid pattern makes the whole query throw,
+ * so retry pattern by pattern, and as a last resort compare hosts manually.
+ */
+async function queryTabsByPatterns(patterns: string[], rawUrl: string): Promise<chrome.tabs.Tab[]> {
+  try {
+    return await chrome.tabs.query({ url: patterns });
+  } catch (e) {
+    console.warn('tabs.query with URL patterns failed, retrying individually:', e);
+  }
+  const found = new Map<number, chrome.tabs.Tab>();
+  let anyOk = false;
+  for (const p of patterns) {
+    try {
+      for (const t of await chrome.tabs.query({ url: p }))
+        if (t.id !== undefined) found.set(t.id, t);
+      anyOk = true;
+    } catch {
+      // invalid pattern: skip
+    }
+  }
+  if (anyOk) return Array.from(found.values());
+  let host = '';
+  try {
+    host = new URL(rawUrl).host.replace(/^www\./, '').toLowerCase();
+  } catch {
+    return [];
+  }
+  const all = await chrome.tabs.query({});
+  return all.filter((t) => {
+    try {
+      return !!t.url && new URL(t.url).host.replace(/^www\./, '').toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  });
+}
 
 // Default window dimensions
 const DEFAULT_WINDOW_WIDTH = 1280;
@@ -43,12 +83,13 @@ class NavigateTool extends BaseBrowserToolExecutor {
       newWindow = false,
       width,
       height,
-      url,
+      url: rawUrl,
       refresh = false,
       tabId,
       windowId,
     } = args;
     const background = this.resolveBackground(args.background);
+    const url = typeof rawUrl === 'string' ? normalizeNavigateUrl(rawUrl) : rawUrl;
 
     console.log(
       `Attempting to ${refresh ? 'refresh current tab' : `open URL: ${url}`} with options:`,
@@ -59,9 +100,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
       // Handle refresh option first
       if (refresh) {
         console.log('Refreshing current active tab');
-        const explicit = await this.tryGetTab(tabId);
-        // Get target tab (explicit or active in provided window)
-        const targetTab = explicit || (await this.getActiveTabOrThrowInWindow(windowId));
+        const targetTab = await this.resolveTab({ tabId, windowId });
         if (!targetTab.id) return createErrorResponse('No target tab found to refresh');
         await chrome.tabs.reload(targetTab.id);
 
@@ -97,8 +136,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
       // Handle history navigation: url="back" or url="forward"
       if (url === 'back' || url === 'forward') {
-        const explicitTab = await this.tryGetTab(tabId);
-        const targetTab = explicitTab || (await this.getActiveTabOrThrowInWindow(windowId));
+        const targetTab = await this.resolveTab({ tabId, windowId });
         if (!targetTab.id) {
           return createErrorResponse('No target tab found for history navigation');
         }
@@ -143,44 +181,10 @@ class NavigateTool extends BaseBrowserToolExecutor {
       // Prefer Chrome's URL match patterns for robust matching (host/path variations)
       console.log(`Checking if URL is already open: ${url}`);
 
-      // Build robust match patterns from the provided URL.
-      // This mirrors the approach in CloseTabsTool: ensure wildcard path and
-      // add common variants (www/no-www, http/https) to handle real-world redirects.
-      const buildUrlPatterns = (input: string): string[] => {
-        const patterns = new Set<string>();
-        try {
-          if (!input.includes('*')) {
-            const u = new URL(input);
-            // Use host-level wildcard to include all paths; we'll do precise selection later
-            const pathWildcard = '/*';
-
-            const hostNoWww = u.host.replace(/^www\./, '');
-            const hostWithWww = hostNoWww.startsWith('www.') ? hostNoWww : `www.${hostNoWww}`;
-
-            // Keep original host
-            patterns.add(`${u.protocol}//${u.host}${pathWildcard}`);
-            // Add no-www variant
-            patterns.add(`${u.protocol}//${hostNoWww}${pathWildcard}`);
-            // Add www variant
-            patterns.add(`${u.protocol}//${hostWithWww}${pathWildcard}`);
-
-            // Add protocol variant to catch http↔https redirects
-            const altProtocol = u.protocol === 'https:' ? 'http:' : 'https:';
-            patterns.add(`${altProtocol}//${u.host}${pathWildcard}`);
-            patterns.add(`${altProtocol}//${hostNoWww}${pathWildcard}`);
-            patterns.add(`${altProtocol}//${hostWithWww}${pathWildcard}`);
-          } else {
-            patterns.add(input);
-          }
-        } catch {
-          // Fallback: best-effort wildcard suffix
-          patterns.add(input.endsWith('/') ? `${input}*` : `${input}/*`);
-        }
-        return Array.from(patterns);
-      };
-
+      // Build robust match patterns from the provided URL (www/no-www, http/https variants;
+      // no bogus www. variant for IP addresses / localhost).
       const urlPatterns = buildUrlPatterns(url);
-      const candidateTabs = await chrome.tabs.query({ url: urlPatterns });
+      const candidateTabs = await queryTabsByPatterns(urlPatterns, url);
       console.log(`Found ${candidateTabs.length} matching tabs with patterns:`, urlPatterns);
 
       // Prefer strict match when user specifies a concrete path/query.
@@ -251,7 +255,14 @@ class NavigateTool extends BaseBrowserToolExecutor {
       };
 
       const explicitTab = await this.tryGetTab(tabId);
-      const existingTab = explicitTab || pickBestMatch(url, candidateTabs);
+      // Only reuse a matching tab that belongs to the agent (MCP group or its current tab):
+      // returning one of the human's tabs would make later calls act in it.
+      const agentTab = explicitTab ? null : await getAgentTab();
+      const ownCandidates: chrome.tabs.Tab[] = [];
+      for (const t of candidateTabs) {
+        if (t.id === agentTab?.id || (await isAgentGroupTab(t))) ownCandidates.push(t);
+      }
+      const existingTab = explicitTab || pickBestMatch(url, ownCandidates);
       if (existingTab?.id !== undefined) {
         console.log(
           `URL already open in Tab ID: ${existingTab.id}, Window ID: ${existingTab.windowId}`,
@@ -269,6 +280,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
         console.log(`Activated existing Tab ID: ${existingTab.id}`);
         // Get updated tab information and return it
         const updatedTab = await chrome.tabs.get(existingTab.id);
+        await setAgentTab(existingTab.id);
 
         // Trigger auto-capture on existing tab activation
         await this.triggerAutoCapture(updatedTab.id!, updatedTab.url);
@@ -293,6 +305,37 @@ class NavigateTool extends BaseBrowserToolExecutor {
       // 2. If URL is not already open, decide how to open it based on options
       const openInNewWindow = newWindow || typeof width === 'number' || typeof height === 'number';
 
+      // Agent workspace (default): work in the agent's own background tab inside the "MCP"
+      // tab group — never the human's active tab, never steal focus.
+      if (!openInNewWindow && typeof windowId !== 'number' && background === true) {
+        let target: chrome.tabs.Tab;
+        let message: string;
+        if (agentTab?.id !== undefined && (await isAgentGroupTab(agentTab))) {
+          await chrome.tabs.update(agentTab.id, { url });
+          target = await chrome.tabs.get(agentTab.id);
+          message = "Navigated the agent's tab (MCP group, background)";
+        } else {
+          target = await openAgentTab(url);
+          message = 'Opened URL in a new background tab in the "MCP" tab group';
+        }
+        if (target.id) await this.triggerAutoCapture(target.id, target.url);
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                success: true,
+                message,
+                tabId: target.id,
+                windowId: target.windowId,
+                url: target.pendingUrl || target.url,
+              }),
+            },
+          ],
+          isError: false,
+        };
+      }
+
       if (openInNewWindow) {
         console.log('Opening URL in a new window.');
 
@@ -309,6 +352,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
           // Trigger auto-capture if the new window has a tab
           const firstTab = newWindow.tabs?.[0];
+          if (firstTab?.id) await setAgentTab(firstTab.id);
           if (firstTab?.id) {
             await this.triggerAutoCapture(firstTab.id, firstTab.url);
           }
@@ -360,6 +404,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
             `URL opened in new Tab ID: ${newTab.id} in existing Window ID: ${targetWindow.id}`,
           );
 
+          if (newTab.id) await setAgentTab(newTab.id);
           // Trigger auto-capture on new tab
           if (newTab.id) {
             await this.triggerAutoCapture(newTab.id, newTab.url);
@@ -397,6 +442,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
             // Trigger auto-capture if fallback window has a tab
             const firstTab = fallbackWindow.tabs?.[0];
+            if (firstTab?.id) await setAgentTab(firstTab.id);
             if (firstTab?.id) {
               await this.triggerAutoCapture(firstTab.id, firstTab.url);
             }
@@ -565,7 +611,7 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
                 }),
               },
             ],
-            isError: false,
+            isError: true,
           };
         }
 
@@ -588,12 +634,12 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
         };
       }
 
-      // If no tabIds or URL provided, close the current active tab
-      console.log('No tabIds or URL provided, closing active tab');
-      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-
-      if (!activeTab || !activeTab.id) {
-        return createErrorResponse('No active tab found');
+      // No tabIds or URL: close the agent's own tab — never the user's active tab.
+      const activeTab = await getAgentTab();
+      if (!activeTab || !activeTab.id || !(await isAgentGroupTab(activeTab))) {
+        return createErrorResponse(
+          'No agent-owned ("MCP" group) tab to close. Pass tabIds (see get_windows_and_tabs) or url.',
+        );
       }
 
       await chrome.tabs.remove(activeTab.id);
@@ -604,7 +650,7 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
             type: 'text',
             text: JSON.stringify({
               success: true,
-              message: 'Closed active tab',
+              message: "Closed the agent's tab",
               closedCount: 1,
               closedTabIds: [activeTab.id],
             }),

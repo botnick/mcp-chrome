@@ -65,9 +65,7 @@ class HandleDialogTool extends BaseBrowserToolExecutor {
   }
 
   private async resolveTabId(explicit?: number): Promise<number | null> {
-    if (typeof explicit === 'number') return explicit;
-    const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    return activeTab?.id ?? null;
+    return (await this.resolveTab({ tabId: explicit })).id ?? null;
   }
 
   private async handleNow(

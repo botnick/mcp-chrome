@@ -7,9 +7,104 @@ import {
   createImageBitmapFromUrl,
   cropAndResizeImage,
   stitchImages,
-  compressImage,
 } from '../../../../utils/image-utils';
 import { screenshotContextManager } from '@/utils/screenshot-context';
+import { cdpSessionManager } from '@/utils/cdp-session-manager';
+import {
+  restrictedUrlReason,
+  restrictedTabMessage,
+  withTimeout,
+  TimeoutError,
+} from '../tool-guards';
+
+/**
+ * Limits for images handed to the model. Larger images are rejected by the model API
+ * (>8000 px on a side, >5 MB) — which poisons the whole client session — or silently
+ * downscaled (shifting click coordinates). Viewport shots are fitted into the 1280 box AND
+ * ~1.15 MP so the model sees them 1:1.
+ */
+const IMAGE_LIMITS = {
+  VIEWPORT_MAX_SIDE: 1280,
+  VIEWPORT_MAX_PIXELS: 1_150_000,
+  READING_MAX_WIDTH: 1280,
+  MAX_SIDE: 8000,
+  MAX_BASE64_BYTES: 4_000_000,
+};
+const CDP_CAPTURE_TIMEOUT_MS = 10_000;
+
+/** Scale factor (<=1) that fits w x h into the given box / area limits. */
+export function fitScale(
+  w: number,
+  h: number,
+  limits: { maxWidth?: number; maxHeight?: number; maxPixels?: number },
+): number {
+  let s = 1;
+  if (limits.maxWidth && w * s > limits.maxWidth) s = limits.maxWidth / w;
+  if (limits.maxHeight && h * s > limits.maxHeight) s = limits.maxHeight / h;
+  if (limits.maxPixels && w * h * s * s > limits.maxPixels)
+    s = Math.sqrt(limits.maxPixels / (w * h));
+  return s;
+}
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * Encode a capture for the model: fit the size limits, then step quality/scale down until
+ * the base64 payload is under MAX_BASE64_BYTES. Reports the REAL encoded mime type (the
+ * WebP encoder can fall back to PNG).
+ */
+async function encodeForModel(
+  dataUrl: string,
+  viewport: boolean,
+): Promise<{ dataUrl: string; mimeType: string; width: number; height: number; reduced: boolean }> {
+  const bitmap = await createImageBitmapFromUrl(dataUrl);
+  let scale = viewport
+    ? fitScale(bitmap.width, bitmap.height, {
+        maxWidth: IMAGE_LIMITS.VIEWPORT_MAX_SIDE,
+        maxHeight: IMAGE_LIMITS.VIEWPORT_MAX_SIDE,
+        maxPixels: IMAGE_LIMITS.VIEWPORT_MAX_PIXELS,
+      })
+    : fitScale(bitmap.width, bitmap.height, {
+        maxWidth: IMAGE_LIMITS.READING_MAX_WIDTH,
+        maxHeight: IMAGE_LIMITS.MAX_SIDE,
+      });
+  let reduced = false;
+  const qualities = [0.8, 0.6, 0.45];
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Failed to get 2D context from OffscreenCanvas');
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    for (const quality of qualities) {
+      const blob = await canvas.convertToBlob({ type: 'image/webp', quality });
+      const base64Bytes = Math.ceil(blob.size / 3) * 4;
+      if (base64Bytes <= IMAGE_LIMITS.MAX_BASE64_BYTES) {
+        bitmap.close?.();
+        return {
+          dataUrl: await blobToDataUrl(blob),
+          mimeType: blob.type || 'image/png',
+          width,
+          height,
+          reduced: reduced || quality !== qualities[0],
+        };
+      }
+      if (blob.type !== 'image/webp') break; // lossless fallback: quality has no effect
+    }
+    scale *= 0.75;
+    reduced = true;
+  }
+  bitmap.close?.();
+  throw new Error('Screenshot is too large to return even after downscaling');
+}
 
 // Screenshot-specific constants
 const SCREENSHOT_CONSTANTS = {
@@ -123,19 +218,31 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
     console.log(`Starting screenshot with options:`, args);
 
     // Resolve target tab (explicit or active)
-    const explicit = await this.tryGetTab(args.tabId);
-    const tab = explicit || (await this.getActiveTabOrThrowInWindow(args.windowId));
+    const tab = await this.resolveTab(args);
 
     // Check URL restrictions
-    if (
-      tab.url?.startsWith('chrome://') ||
-      tab.url?.startsWith('edge://') ||
-      tab.url?.startsWith('https://chrome.google.com/webstore') ||
-      tab.url?.startsWith('https://microsoftedge.microsoft.com/')
-    ) {
+    const restricted = restrictedUrlReason(tab.pendingUrl || tab.url);
+    if (restricted) {
       return createErrorResponse(
-        'Cannot capture special browser pages or web store pages due to security restrictions.',
+        restrictedTabMessage(tab.id!, tab.pendingUrl || tab.url || '', restricted),
       );
+    }
+
+    // A tab that is not the active tab of its window cannot be captured with
+    // captureVisibleTab (it would return the focused tab's pixels). Hold one CDP session for
+    // the whole capture so multi-part (full page) shots don't toggle the debug infobar.
+    let heldCdpSession = false;
+    if (!tab.active) {
+      try {
+        await cdpSessionManager.attach(tab.id!, 'screenshot-bg');
+        heldCdpSession = true;
+      } catch (e) {
+        return createErrorResponse(
+          `Cannot capture tab ${tab.id}: it is not the active tab of its window and the debugger ` +
+            `could not attach (${e instanceof Error ? e.message : String(e)}). ` +
+            'Activate it with chrome_switch_tab and retry.',
+        );
+      }
     }
 
     let finalImageDataUrl: string | undefined;
@@ -154,31 +261,38 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
       if (canUseCdpCapture) {
         try {
           const tabId = tab.id!;
-          const { cdpSessionManager } = await import('@/utils/cdp-session-manager');
-          await cdpSessionManager.withSession(tabId, 'screenshot', async () => {
-            const metrics: any = await cdpSessionManager.sendCommand(
-              tabId,
-              'Page.getLayoutMetrics',
-              {},
-            );
-            const viewport = metrics?.layoutViewport ||
-              metrics?.visualViewport || {
-                clientWidth: 800,
-                clientHeight: 600,
-                pageX: 0,
-                pageY: 0,
-              };
-            const shot: any = await cdpSessionManager.sendCommand(tabId, 'Page.captureScreenshot', {
-              format: 'png',
-            });
-            const base64Data = typeof shot?.data === 'string' ? shot.data : '';
-            if (!base64Data) {
-              throw new Error('CDP Page.captureScreenshot returned empty data');
-            }
-            finalImageDataUrl = `data:image/png;base64,${base64Data}`;
-            finalImageWidthCss = Math.round(viewport.clientWidth || 800);
-            finalImageHeightCss = Math.round(viewport.clientHeight || 600);
-          });
+          await withTimeout(
+            cdpSessionManager.withSession(tabId, 'screenshot', async () => {
+              const metrics: any = await cdpSessionManager.sendCommand(
+                tabId,
+                'Page.getLayoutMetrics',
+                {},
+              );
+              const viewport = metrics?.layoutViewport ||
+                metrics?.visualViewport || {
+                  clientWidth: 800,
+                  clientHeight: 600,
+                  pageX: 0,
+                  pageY: 0,
+                };
+              const shot: any = await cdpSessionManager.sendCommand(
+                tabId,
+                'Page.captureScreenshot',
+                {
+                  format: 'png',
+                },
+              );
+              const base64Data = typeof shot?.data === 'string' ? shot.data : '';
+              if (!base64Data) {
+                throw new Error('CDP Page.captureScreenshot returned empty data');
+              }
+              finalImageDataUrl = `data:image/png;base64,${base64Data}`;
+              finalImageWidthCss = Math.round(viewport.clientWidth || 800);
+              finalImageHeightCss = Math.round(viewport.clientHeight || 600);
+            }),
+            CDP_CAPTURE_TIMEOUT_MS,
+            () => new TimeoutError('CDP capture timed out'),
+          );
         } catch (e) {
           console.warn('CDP viewport capture failed, falling back to helper path:', e);
         }
@@ -211,7 +325,7 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
 
         if (fullPage) {
           this.logInfo('Capturing full page...');
-          finalImageDataUrl = await this._captureFullPage(tab.id!, args, pageDetails);
+          finalImageDataUrl = await this._captureFullPage(tab, args, pageDetails);
           // Compute final CSS size
           if (args.width && args.height) {
             finalImageWidthCss = args.width;
@@ -230,11 +344,7 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
           }
         } else if (selector) {
           this.logInfo(`Capturing element: ${selector}`);
-          finalImageDataUrl = await this._captureElement(
-            tab.id!,
-            args,
-            pageDetails.devicePixelRatio,
-          );
+          finalImageDataUrl = await this._captureElement(tab, args, pageDetails.devicePixelRatio);
           if (args.width && args.height) {
             finalImageWidthCss = args.width;
             finalImageHeightCss = args.height;
@@ -245,7 +355,7 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
         } else {
           // Visible area only
           this.logInfo('Capturing visible area...');
-          finalImageDataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+          finalImageDataUrl = await this.captureViewport(tab, pageDetails.devicePixelRatio);
           finalImageWidthCss = pageDetails.viewportWidth;
           finalImageHeightCss = pageDetails.viewportHeight;
         }
@@ -255,17 +365,12 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
         throw new Error('Failed to capture image data');
       }
 
-      // 2. Output: always return the picture itself (no download prompt, nothing to click).
-      // Viewport captures are fitted inside 1280x1280 so the model sees them 1:1 — anything
-      // larger gets silently downsampled by the model, which breaks click coordinates on
-      // big/retina screens. Full-page/element captures only cap the width (they are for reading).
+      // 2. Output: return the picture itself (no download prompt, nothing to click).
+      // Viewport captures are fitted inside 1280x1280 and ~1.15 MP so the model sees them 1:1 —
+      // anything larger gets silently downsampled by the model, which breaks click coordinates.
+      // Full-page/element captures cap width 1280, height 8000 and ~4 MB (API limits).
       const isViewportShot = !fullPage && !selector;
-      const image = await compressImage(finalImageDataUrl, {
-        maxWidth: 1280,
-        maxHeight: isViewportShot ? 1280 : undefined,
-        quality: 0.8,
-        format: 'image/webp',
-      });
+      const image = await encodeForModel(finalImageDataUrl, isViewportShot);
 
       // Coordinates given in image space are scaled back to viewport CSS pixels by
       // chrome_computer, so record the REAL image size (not the viewport size).
@@ -300,6 +405,10 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
           ? 'use pixel coordinates of this image; they are mapped to the page automatically'
           : 'not a viewport capture: do not click by coordinates from this image',
       };
+      if (image.reduced) {
+        payload.note =
+          'image was downscaled/compressed to stay within model image limits; use maxHeight or selector for detail';
+      }
       if (savePng === true) {
         // The native server writes the file itself (no chrome.downloads => no Save dialog).
         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -308,7 +417,8 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
           base64: finalImageDataUrl.replace(/^data:image\/[^;]+;base64,/, ''),
         };
       }
-      if (storeBase64 === false && savePng === true) delete payload.base64Data;
+      // storeBase64=false: no inline image (metadata only, plus the saved file when savePng).
+      if (storeBase64 === false) delete payload.base64Data;
       return { content: [{ type: 'text', text: JSON.stringify(payload) }], isError: false };
     } catch (error) {
       console.error('Error during screenshot execution:', error);
@@ -332,6 +442,7 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
           console.warn('Failed to reset page, tab might have closed:', err);
         }
       }
+      if (heldCdpSession) await cdpSessionManager.detach(tab.id!, 'screenshot-bg');
     }
   }
 
@@ -343,13 +454,68 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
   }
 
   /**
+   * Capture the visible viewport of THIS tab, in physical pixels.
+   * - Active tab of its window: chrome.tabs.captureVisibleTab(windowId) — no debugger, so no
+   *   "being debugged" infobar on every shot.
+   * - Any other tab: CDP Page.captureScreenshot (captureVisibleTab has no tabId and would
+   *   return the focused tab's pixels). Clipped to the layout viewport and scaled by DPR so the
+   *   result matches captureVisibleTab and the crop/stitch math stays valid.
+   */
+  private async captureViewport(tab: chrome.tabs.Tab, dpr?: number): Promise<string> {
+    const tabId = tab.id!;
+    const fresh = await this.getTabOrThrow(tabId);
+    if (fresh.active) {
+      const dataUrl = await chrome.tabs.captureVisibleTab(fresh.windowId, { format: 'png' });
+      if (!dataUrl) throw new Error(`captureVisibleTab returned empty data for tab ${tabId}`);
+      return dataUrl;
+    }
+    return await withTimeout(
+      cdpSessionManager.withSession(tabId, 'screenshot', async () => {
+        const params: Record<string, unknown> = { format: 'png', fromSurface: true };
+        if (typeof dpr === 'number' && dpr > 0) {
+          const metrics: any = await cdpSessionManager.sendCommand(
+            tabId,
+            'Page.getLayoutMetrics',
+            {},
+          );
+          const vp = metrics?.cssLayoutViewport || metrics?.layoutViewport;
+          if (vp?.clientWidth && vp?.clientHeight) {
+            params.clip = {
+              x: vp.pageX ?? 0,
+              y: vp.pageY ?? 0,
+              width: vp.clientWidth,
+              height: vp.clientHeight,
+              scale: dpr,
+            };
+          }
+        }
+        const shot: any = await cdpSessionManager.sendCommand(
+          tabId,
+          'Page.captureScreenshot',
+          params,
+        );
+        const data = typeof shot?.data === 'string' ? shot.data : '';
+        if (!data) throw new Error('CDP Page.captureScreenshot returned empty data');
+        return `data:image/png;base64,${data}`;
+      }),
+      CDP_CAPTURE_TIMEOUT_MS,
+      () =>
+        new TimeoutError(
+          `Capturing background tab ${tabId} timed out after ${CDP_CAPTURE_TIMEOUT_MS / 1000}s ` +
+            '(Chrome may not render hidden tabs). Activate it with chrome_switch_tab and retry.',
+        ),
+    );
+  }
+
+  /**
    * Capture specific element
    */
   async _captureElement(
-    tabId: number,
+    tab: chrome.tabs.Tab,
     options: ScreenshotToolParams,
     pageDpr: number,
   ): Promise<string> {
+    const tabId = tab.id!;
     const elementDetails = await this.sendMessageToTab(tabId, {
       action: TOOL_MESSAGE_TYPES.SCREENSHOT_GET_ELEMENT_DETAILS,
       selector: options.selector,
@@ -369,7 +535,7 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
     // Small delay to ensure element is fully rendered after scrollIntoView
     await new Promise((resolve) => setTimeout(resolve, SCREENSHOT_CONSTANTS.SCRIPT_INIT_DELAY));
 
-    const visibleCaptureDataUrl = await chrome.tabs.captureVisibleTab({ format: 'png' });
+    const visibleCaptureDataUrl = await this.captureViewport(tab, dpr);
     if (!visibleCaptureDataUrl) {
       throw new Error('Failed to capture visible tab for element cropping');
     }
@@ -388,10 +554,11 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
    * Capture full page
    */
   async _captureFullPage(
-    tabId: number,
+    tab: chrome.tabs.Tab,
     options: ScreenshotToolParams,
     initialPageDetails: any,
   ): Promise<string> {
+    const tabId = tab.id!;
     const dpr = initialPageDetails.devicePixelRatio;
     const totalWidthCss = options.width || initialPageDetails.totalWidth; // Use option width if provided
     const totalHeightCss = initialPageDetails.totalHeight; // Full page always uses actual height
@@ -440,7 +607,7 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
         setTimeout(resolve, SCREENSHOT_CONSTANTS.CAPTURE_STITCH_DELAY_MS),
       );
 
-      const dataUrl = await chrome.tabs.captureVisibleTab({ format: 'png' });
+      const dataUrl = await this.captureViewport(tab, dpr);
       if (!dataUrl) throw new Error('captureVisibleTab returned empty during full page capture');
 
       const yOffsetPx = currentScrollYCss * dpr;

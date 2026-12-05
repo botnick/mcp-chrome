@@ -224,11 +224,8 @@ class PerformanceStartTraceTool extends BaseBrowserToolExecutor {
     const { reload = false, autoStop = false, durationMs = 5000 } = args || {};
 
     try {
-      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!activeTab?.id) {
-        return createErrorResponse('No active tab found');
-      }
-      const tabId = activeTab.id;
+      const activeTab = await this.resolveTab(args as any);
+      const tabId = activeTab.id!;
       const existed = sessions.get(tabId);
       if (existed?.recording) {
         return {
@@ -319,9 +316,8 @@ class PerformanceStopTraceTool extends BaseBrowserToolExecutor {
   async execute(args: StopTraceParams): Promise<ToolResult> {
     const { saveToDownloads = true, filenamePrefix } = args || {};
     try {
-      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!activeTab?.id) return createErrorResponse('No active tab found');
-      const tabId = activeTab.id;
+      const activeTab = await this.resolveTab(args as any);
+      const tabId = activeTab.id!;
       const session = sessions.get(tabId);
       if (!session) {
         return {
@@ -420,9 +416,8 @@ class PerformanceAnalyzeInsightTool extends BaseBrowserToolExecutor {
   async execute(args: AnalyzeInsightParams & { timeoutMs?: number }): Promise<ToolResult> {
     const { insightName } = args || {};
     try {
-      const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!activeTab?.id) return createErrorResponse('No active tab found');
-      const tabId = activeTab.id;
+      const activeTab = await this.resolveTab(args as any);
+      const tabId = activeTab.id!;
       const result = LAST_RESULTS.get(tabId);
       if (!result) {
         return {

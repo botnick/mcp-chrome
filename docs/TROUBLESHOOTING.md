@@ -1,95 +1,47 @@
-# 🚀 Installation and Connection Issues
+# Troubleshooting
 
-## Quick Diagnosis
+**Is the server up?** `curl -s http://127.0.0.1:12306/ping` should print `{"status":"ok",...}`.
 
-Run the diagnostic tool to identify common issues:
+| OS      | Service status                                                   | Log                                   |
+| ------- | ---------------------------------------------------------------- | ------------------------------------- |
+| macOS   | `launchctl print gui/$(id -u)/com.mcp-chrome.server`             | `~/Library/Logs/mcp-chrome/serve.log` |
+| Linux   | `systemctl --user status mcp-chrome`                             | `journalctl --user -u mcp-chrome`     |
+| Windows | `Get-ScheduledTask 'mcp-chrome server' \| Get-ScheduledTaskInfo` | `%LOCALAPPDATA%\mcp-chrome\serve.log` |
 
-```bash
-mcp-chrome-bridge doctor
-```
+Re-running the installer (`--skip-build` / `-SkipBuild` to skip compiling) rewrites the service and
+manifests and restarts the server.
 
-To automatically fix common issues:
+**"Native host has exited" / "Specified native messaging host not found"**
 
-```bash
-mcp-chrome-bridge doctor --fix
-```
+- The manifest `com.chromemcp.nativehost.json` must exist:
+  - macOS: `~/Library/Application Support/<browser>/NativeMessagingHosts/`
+    (`Google/Chrome`, `Microsoft Edge`, `BraveSoftware/Brave-Browser`, `Chromium`)
+  - Linux: `~/.config/<browser>/NativeMessagingHosts/`
+    (`google-chrome`, `microsoft-edge`, `BraveSoftware/Brave-Browser`, `chromium`)
+  - Windows: `%LOCALAPPDATA%\mcp-chrome\`, referenced by the default value of
+    `HKCU\Software\<browser>\NativeMessagingHosts\com.chromemcp.nativehost`
+    (`Google\Chrome`, `Microsoft\Edge`, `BraveSoftware\Brave-Browser`, `Chromium`)
+- Its `path` must point at the installed `bin/mcp-chrome` (`bin\mcp-chrome.exe`) in the repo.
+- Its `allowed_origins` must contain the id shown on the extensions page. The id is computed from
+  the folder you loaded; if you loaded another folder, re-run the installer with
+  `--extension-id <id>` / `-ExtensionId <id>`.
+- A browser installed after you ran the installer is not registered yet: re-run it.
+- Quit the browser completely and reopen it after changing the manifest.
 
-## Export Report for GitHub Issues
+**Connected, but tools time out**: click Disconnect, then Connect in the popup, or reload the
+extension on the extensions page.
 
-If you need to open an issue, export a diagnostic report:
+**macOS, repo under ~/Desktop, ~/Documents or ~/Downloads**: privacy protection (TCC) can block
+the browser and launchd from reading it. Move the repo (e.g. to `~/mcp-chrome`) and re-run the
+installer.
 
-```bash
-# Print Markdown report to terminal (copy/paste into GitHub Issue)
-mcp-chrome-bridge report
+**Windows: `install.ps1` cannot be loaded because running scripts is disabled**: run it as
+`powershell -ExecutionPolicy Bypass -File scripts\install.ps1`.
 
-# Write to a file
-mcp-chrome-bridge report --output mcp-report.md
+**Windows: `cargo build` fails with `link.exe not found`**: install Visual Studio Build Tools with
+the "Desktop development with C++" workload, then re-run.
 
-# Copy directly to clipboard
-mcp-chrome-bridge report --copy
-```
-
-By default, usernames, paths, and tokens are redacted. Use `--no-redact` if you're comfortable sharing full paths.
-
-## If Connection Fails After Clicking the Connect Button on the Extension
-
-1. **Run the diagnostic tool first**
-
-```bash
-mcp-chrome-bridge doctor
-```
-
-This will check installation, manifest, permissions, and Node.js path.
-
-2. **Check if mcp-chrome-bridge is installed successfully**, ensure it's globally installed
-
-```bash
-mcp-chrome-bridge -V
-```
-
-<img width="612" alt="Screenshot 2025-06-11 15 09 57" src="https://github.com/user-attachments/assets/59458532-e6e1-457c-8c82-3756a5dbb28e" />
-
-2. **Check if the manifest file is in the correct directory**
-
-Windows path: C:\Users\xxx\AppData\Roaming\Google\Chrome\NativeMessagingHosts
-
-Mac path: /Users/xxx/Library/Application\ Support/Google/Chrome/NativeMessagingHosts
-
-If the npm package is installed correctly, a file named `com.chromemcp.nativehost.json` should be generated in this directory
-
-3. **Check logs**
-   Logs are now stored in user-writable directories:
-
-- **macOS**: `~/Library/Logs/mcp-chrome-bridge/`
-- **Windows**: `%LOCALAPPDATA%\mcp-chrome-bridge\logs\`
-- **Linux**: `~/.local/state/mcp-chrome-bridge/logs/`
-
-<img width="804" alt="Screenshot 2025-06-11 15 09 41" src="https://github.com/user-attachments/assets/ce7b7c94-7c84-409a-8210-c9317823aae1" />
-
-4. **Check if you have execution permissions**
-   You need to check your installation path (if unclear, open the manifest file in step 2, the path field shows the installation directory). For example, if the Mac installation path is as follows:
-
-`xxx/node_modules/mcp-chrome-bridge/dist/run_host.sh`
-
-Check if this script has execution permissions. Run to fix:
-
-```bash
-mcp-chrome-bridge fix-permissions
-```
-
-5. **Node.js not found**
-   If you use a Node version manager (nvm, volta, asdf, fnm), the wrapper script may not find Node.js. Set the `CHROME_MCP_NODE_PATH` environment variable:
-
-```bash
-export CHROME_MCP_NODE_PATH=/path/to/your/node
-```
-
-Or run `mcp-chrome-bridge doctor --fix` to write the current Node path.
-
-## Log Locations
-
-Wrapper logs are now stored in user-writable locations:
-
-- **macOS**: `~/Library/Logs/mcp-chrome-bridge/`
-- **Windows**: `%LOCALAPPDATA%\mcp-chrome-bridge\logs\`
-- **Linux**: `~/.local/state/mcp-chrome-bridge/logs/`
+**Port 12306 already in use**: another server instance is running, often an old one.
+`scripts/install.sh` removes the legacy `com.botnick.mcp-chrome` LaunchAgent. Find the process with
+`lsof -iTCP:12306 -sTCP:LISTEN` (macOS/Linux) or
+`Get-NetTCPConnection -LocalPort 12306 -State Listen` (Windows).

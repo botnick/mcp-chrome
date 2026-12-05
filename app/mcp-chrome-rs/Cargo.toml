@@ -1,0 +1,27 @@
+[package]
+name = "mcp-chrome"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.82"
+description = "mcp-chrome local server: MCP over HTTP + Chrome native-messaging bridge, one small binary"
+license = "MIT"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "mcp-chrome"
+path = "src/main.rs"
+
+[dependencies]
+# preserve_order: keep JSON key order identical to the Node server (tool schemas, result info).
+serde_json = { version = "1", default-features = false, features = ["std", "preserve_order"] }
+
+[build-dependencies]
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

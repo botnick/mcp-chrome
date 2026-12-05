@@ -3,6 +3,11 @@ import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from 'chrome-mcp-shared';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 import { ERROR_MESSAGES } from '@/common/constants';
+import { isTimeoutError } from '../tool-guards';
+
+const TREE_TIMEOUT_MS = 15000;
+const DEGRADED_DEPTH = 12;
+const DEGRADED_TIMEOUT_MS = 10000;
 
 interface ReadPageStats {
   processed: number;
@@ -47,8 +52,7 @@ class ReadPageTool extends BaseBrowserToolExecutor {
     try {
       const findQuery = typeof (args as any)?.find === 'string' ? (args as any).find.trim() : '';
 
-      const explicit = await this.tryGetTab(args?.tabId);
-      const tab = explicit || (await this.getActiveTabOrThrowInWindow(args?.windowId));
+      const tab = await this.resolveTab(args);
       if (!tab.id)
         return createErrorResponse(ERROR_MESSAGES.TAB_NOT_FOUND + ': Active tab has no ID');
 
@@ -62,13 +66,32 @@ class ReadPageTool extends BaseBrowserToolExecutor {
         true,
       );
 
-      // Ask content script to generate accessibility tree
-      const resp = await this.sendMessageToTab(tab.id, {
-        action: TOOL_MESSAGE_TYPES.GENERATE_ACCESSIBILITY_TREE,
-        filter: filter || null,
-        depth: requestedDepth,
-        refId: focusRefId || undefined,
-      });
+      // Ask the MAIN frame's helper for the tree: after the all-frames injection every frame
+      // has a listener, and an unaddressed message may be answered by an iframe first.
+      const tabId = tab.id;
+      const askTree = (depthOverride: number | undefined, timeoutMs: number) =>
+        this.sendMessageToTab(
+          tabId,
+          {
+            action: TOOL_MESSAGE_TYPES.GENERATE_ACCESSIBILITY_TREE,
+            filter: filter || null,
+            depth: depthOverride,
+            refId: focusRefId || undefined,
+          },
+          0,
+          timeoutMs,
+        );
+      let resp: any;
+      let degradedNote = '';
+      try {
+        resp = await askTree(requestedDepth, TREE_TIMEOUT_MS);
+      } catch (e) {
+        // Huge DOMs can outlast the budget: retry once with a shallow walk, unless the
+        // caller pinned depth/refId (then the timeout error is the honest answer).
+        if (!isTimeoutError(e) || userControlled) throw e;
+        resp = await askTree(DEGRADED_DEPTH, DEGRADED_TIMEOUT_MS);
+        degradedNote = ` · truncated to depth ${DEGRADED_DEPTH} (full walk timed out; use refId to drill in)`;
+      }
 
       // Evaluate tree result and decide whether to fallback
       const treeOk = resp && resp.success === true;
@@ -105,11 +128,9 @@ class ReadPageTool extends BaseBrowserToolExecutor {
               : '';
           const selector =
             typeof e?.selector === 'string' && e.selector ? ` selector="${e.selector}"` : '';
-          const coords =
-            e?.coordinates && Number.isFinite(e.coordinates.x) && Number.isFinite(e.coordinates.y)
-              ? ` (x=${Math.round(e.coordinates.x)},y=${Math.round(e.coordinates.y)})`
-              : '';
-          out.push(`- ${type}${text}${selector}${coords}`);
+          // No coordinates: they would be viewport CSS px, not screenshot pixels, and a model
+          // would feed them back to chrome_computer as image coordinates. Use the selector.
+          out.push(`- ${type}${text}${selector}`);
           if (out.length >= 150) break;
         }
         return out.join('\n');
@@ -120,7 +141,7 @@ class ReadPageTool extends BaseBrowserToolExecutor {
       if (treeOk && (!isSparse || findQuery)) {
         const vp = resp.viewport || {};
         let body = pageContent;
-        let head = `viewport ${vp.width}x${vp.height} · ${refCount} refs`;
+        let head = `viewport ${vp.width}x${vp.height} · ${refCount} refs${degradedNote}`;
         if (findQuery) {
           const q = findQuery.toLowerCase();
           const hits = pageContent
@@ -150,10 +171,11 @@ class ReadPageTool extends BaseBrowserToolExecutor {
       // Fallback path: try get_interactive_elements once
       try {
         await this.injectContentScript(tab.id, ['inject-scripts/interactive-elements-helper.js']);
-        const fallback = await this.sendMessageToTab(tab.id, {
-          action: TOOL_MESSAGE_TYPES.GET_INTERACTIVE_ELEMENTS,
-          includeCoordinates: true,
-        });
+        const fallback = await this.sendMessageToTab(
+          tab.id,
+          { action: TOOL_MESSAGE_TYPES.GET_INTERACTIVE_ELEMENTS, includeCoordinates: false },
+          0,
+        );
 
         if (fallback && fallback.success && Array.isArray(fallback.elements)) {
           // Sparse/failed tree: list interactive elements once, as plain text.

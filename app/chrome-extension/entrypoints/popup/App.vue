@@ -1,38 +1,59 @@
 <template>
   <main class="pop" :data-state="state">
-    <header>
+    <header class="top">
       <div class="brand">
-        <span class="mark">◆</span>
-        <span>Chrome MCP</span>
+        <svg class="mark" viewBox="0 0 16 16" aria-hidden="true">
+          <path class="mark-o" d="M8 1.6 14.4 8 8 14.4 1.6 8Z" />
+          <path class="mark-i" d="M8 5.4 10.6 8 8 10.6 5.4 8Z" />
+        </svg>
+        <span class="name">Chrome MCP</span>
+        <span class="ver">{{ version }}</span>
       </div>
-      <span class="pill"><i class="dot" />{{ label }}</span>
+      <button
+        v-if="state === 'on' || state === 'warn'"
+        class="quiet"
+        :disabled="busy"
+        @click="toggle"
+      >
+        Disconnect
+      </button>
     </header>
 
-    <section class="card">
-      <div class="row">
-        <span class="k">endpoint</span>
-        <code class="v">127.0.0.1:{{ port }}/mcp</code>
+    <section class="hero" aria-live="polite">
+      <div class="line">
+        <h1 class="word">{{ label }}</h1>
+        <span class="ms">
+          <template v-if="latency !== null">{{ latency }}<small> ms</small></template>
+          <small v-else class="code">{{
+            { wait: '···', on: '—', warn: 'no reply', off: 'no host' }[state]
+          }}</small>
+        </span>
       </div>
-      <div class="row">
-        <span class="k">bridge</span>
-        <span class="v">{{
-          health.bridgeHealthy ? 'round-trip ok' : health.portConnected ? 'no round-trip' : '—'
-        }}</span>
-      </div>
-      <div class="row">
-        <span class="k">latency</span>
-        <span class="v">{{ latency !== null ? latency + ' ms' : '—' }}</span>
+      <p class="hint">{{ hint }}</p>
+      <div class="trace" aria-hidden="true">
+        <span
+          v-for="(c, i) in cells"
+          :key="i === cells.length - 1 ? 'n' + samples : i"
+          :class="{ nil: c.nil, new: i === cells.length - 1 && !c.nil }"
+          >{{ c.ch }}</span
+        >
       </div>
     </section>
 
-    <div class="actions">
-      <button class="primary" :disabled="state !== 'on'" @click="copy">
-        {{ copied ? 'Copied ✓' : 'Copy MCP config' }}
-      </button>
-      <button class="ghost" :disabled="busy" @click="toggle">
-        {{ state === 'off' ? 'Connect' : 'Disconnect' }}
-      </button>
-    </div>
+    <button v-if="state === 'off'" class="connect" :disabled="busy" @click="toggle">
+      {{ busy ? 'Connecting…' : 'Connect bridge' }}
+    </button>
+    <button
+      v-else
+      class="field"
+      :class="{ done: copied }"
+      :disabled="state === 'wait'"
+      :title="'Copy MCP config for ' + endpoint"
+      @click="copy"
+    >
+      <code>{{ endpoint }}</code>
+      <span class="act">{{ copied ? 'Copied' : 'Copy config' }}</span>
+    </button>
   </main>
 </template>
 
@@ -41,14 +62,23 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { NativeMessageType } from 'chrome-mcp-shared';
 import { BACKGROUND_MESSAGE_TYPES } from '@/common/message-types';
 
-type Health = { connected?: boolean; portConnected?: boolean; bridgeHealthy?: boolean };
+type Health = {
+  connected?: boolean;
+  portConnected?: boolean;
+  bridgeHealthy?: boolean;
+  autoConnectEnabled?: boolean;
+};
 
+const WIDTH = 28; // braille cells; each cell holds two samples
 const health = ref<Health>({});
 const port = ref(12306);
 const latency = ref<number | null>(null);
+const history = ref<(number | null)[]>([]);
+const samples = ref(0);
 const busy = ref(false);
 const copied = ref(false);
 const checked = ref(false);
+const version = 'v' + (chrome.runtime.getManifest?.().version ?? '');
 
 const state = computed(() =>
   !checked.value
@@ -60,8 +90,45 @@ const state = computed(() =>
         : 'off',
 );
 const label = computed(
-  () => ({ wait: 'checking', on: 'connected', warn: 'degraded', off: 'offline' })[state.value],
+  () => ({ wait: 'Checking', on: 'Connected', warn: 'Degraded', off: 'Offline' })[state.value],
 );
+const hint = computed(
+  () =>
+    ({
+      wait: 'Looking for the local bridge…',
+      on: 'Agents can drive this browser.',
+      warn: 'Port is open, but the server is not answering.',
+      off: 'The local bridge is not running.',
+    })[state.value],
+);
+const endpoint = computed(() => `127.0.0.1:${port.value}/mcp`);
+
+// Braille bar chart: two samples per glyph, 0–4 dots filled from the bottom.
+const L = [0, 0x40, 0x44, 0x46, 0x47];
+const R = [0, 0x80, 0xa0, 0xb0, 0xb8];
+const cells = computed(() => {
+  const h = history.value;
+  const seen = h.filter((v): v is number => v != null);
+  const lo = Math.min(...seen);
+  const span = Math.max(6, Math.max(...seen) - lo);
+  const lvl = (v: number | null | undefined) =>
+    v == null ? 0 : 1 + Math.min(3, Math.round((3 * (v - lo)) / span));
+  const out: { ch: string; nil: boolean }[] = [];
+  for (let i = 0; i < WIDTH; i++) {
+    const a = h[h.length - 2 * (WIDTH - i)];
+    const b = h[h.length - 2 * (WIDTH - i) + 1];
+    const la = lvl(a);
+    const lb = lvl(b);
+    const nil = la === 0 && lb === 0;
+    out.push({ ch: String.fromCharCode(0x2800 + (nil ? 0xc0 : L[la] | R[lb])), nil });
+  }
+  return out;
+});
+
+function record(v: number | null) {
+  history.value = [...history.value.slice(1 - 2 * WIDTH), v];
+  samples.value++;
+}
 
 async function poll() {
   const t0 = performance.now();
@@ -75,7 +142,9 @@ async function poll() {
     if (s?.serverStatus?.port) port.value = s.serverStatus.port;
   } catch {
     health.value = {};
+    latency.value = null;
   }
+  record(latency.value);
   checked.value = true;
 }
 
@@ -93,13 +162,15 @@ async function toggle() {
   }
 }
 
+let copyTimer: ReturnType<typeof setTimeout> | undefined;
 async function copy() {
   const cfg = {
-    mcpServers: { 'chrome-mcp': { type: 'http', url: `http://127.0.0.1:${port.value}/mcp` } },
+    mcpServers: { 'chrome-mcp': { type: 'http', url: `http://${endpoint.value}` } },
   };
   await navigator.clipboard.writeText(JSON.stringify(cfg, null, 2));
   copied.value = true;
-  setTimeout(() => (copied.value = false), 1400);
+  clearTimeout(copyTimer);
+  copyTimer = setTimeout(() => (copied.value = false), 1600);
 }
 
 let timer: ReturnType<typeof setInterval>;
@@ -107,31 +178,38 @@ onMounted(() => {
   poll();
   timer = setInterval(poll, 2500);
 });
-onUnmounted(() => clearInterval(timer));
+onUnmounted(() => {
+  clearInterval(timer);
+  clearTimeout(copyTimer);
+});
 </script>
 
 <style>
 :root {
-  --bg: #0d0f14;
-  --card: #151922;
-  --line: #232835;
-  --text: #e2e8f0;
-  --muted: #7c8698;
+  --bg: #121418;
+  --raise: #181b20;
+  --line: #262a31;
+  --ink: #e8ebf0;
+  --dim: #868d98;
+  --faint: #3a3f48;
   --acc: #5eeaff;
-  --ok: #39e58c;
-  --warn: #ffc45c;
-  --off: #ff5c70;
+  --acc-ink: #04161b;
+  --warn: #f2bf62;
+  --bad: #ff7d88;
+  --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
   color-scheme: dark;
 }
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #f7f8fa;
-    --card: #fff;
-    --line: #e5e8ee;
-    --text: #121620;
-    --muted: #6b7385;
-    --acc: #0891b2;
-    --ok: #10a35a;
+    --bg: #f4f5f7;
+    --raise: #ffffff;
+    --line: #dfe2e7;
+    --ink: #14171c;
+    --dim: #5e6672;
+    --faint: #c9cdd4;
+    --acc: #0a8aa3;
+    --warn: #a8700f;
+    --bad: #cf3446;
     color-scheme: light;
   }
 }
@@ -140,156 +218,244 @@ onUnmounted(() => clearInterval(timer));
   margin: 0;
 }
 body {
-  width: 300px;
+  width: 320px;
   background: var(--bg);
-  color: var(--text);
+  color: var(--ink);
   font:
     13px/1.4 -apple-system,
     BlinkMacSystemFont,
     'SF Pro Text',
     system-ui,
     sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+button:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+
 .pop {
-  padding: 14px;
-  display: grid;
-  gap: 12px;
-  --c: var(--muted);
+  --c: var(--dim);
+  padding: 14px 16px 16px;
 }
 .pop[data-state='on'] {
-  --c: var(--ok);
+  --c: var(--acc);
 }
 .pop[data-state='warn'] {
   --c: var(--warn);
 }
 .pop[data-state='off'] {
-  --c: var(--off);
+  --c: var(--bad);
 }
 
-header {
+/* header */
+.top {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  height: 22px;
 }
 .brand {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  gap: 7px;
 }
 .mark {
-  color: var(--acc);
+  width: 15px;
+  height: 15px;
+}
+.mark-o {
+  fill: none;
+  stroke: var(--acc);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.mark-i {
+  fill: var(--acc);
+  transform-origin: 8px 8px;
+  animation: breathe 3.6s ease-in-out infinite;
+}
+.name {
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: -0.01em;
+}
+.ver {
+  font: 11px var(--mono);
+  color: var(--dim);
+  opacity: 0.8;
+}
+.quiet {
   font-size: 12px;
-  animation: breathe 3s ease-in-out infinite;
+  color: var(--dim);
+  padding: 2px 6px;
+  margin-right: -6px;
+  border-radius: 5px;
+  transition: color 0.15s;
 }
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 99px;
-  font-size: 11.5px;
-  color: var(--c);
-  background: color-mix(in srgb, var(--c) 12%, transparent);
-}
-.dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--c);
-  box-shadow: 0 0 0 0 var(--c);
-  animation: ping 2s ease-out infinite;
-}
-.pop[data-state='off'] .dot {
-  animation: none;
+.quiet:hover:not(:disabled) {
+  color: var(--ink);
 }
 
-.card {
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 4px 12px;
+/* hero */
+.hero {
+  margin: 18px 0 16px;
 }
-.row {
+.line {
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
-  align-items: center;
-  padding: 8px 0;
 }
-.row + .row {
-  border-top: 1px solid var(--line);
+.word {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+  color: var(--ink);
 }
-.k {
-  color: var(--muted);
+.ms {
+  font: 15px var(--mono);
+  color: var(--c);
+  font-variant-numeric: tabular-nums;
+}
+.ms small {
+  font-size: 11px;
+  color: var(--dim);
+}
+.ms .code {
   font-size: 12px;
+  color: var(--c);
 }
-.v {
-  font:
-    12px ui-monospace,
-    'SF Mono',
-    Menlo,
-    monospace;
-  color: var(--text);
+.hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--dim);
+}
+.trace {
+  margin-top: 14px;
+  display: flex;
+  font: 18px/1 var(--mono);
+  letter-spacing: -2px;
+  color: var(--c);
+  height: 18px;
+  overflow: hidden;
+}
+.trace .nil {
+  color: var(--faint);
+}
+.trace .new {
+  animation: blip 0.5s ease-out;
 }
 
-.actions {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 8px;
-}
-button {
-  font: inherit;
-  font-weight: 500;
-  border-radius: 8px;
-  padding: 8px 12px;
-  cursor: pointer;
-  border: 1px solid transparent;
+/* actions */
+.field {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 9px;
+  background: var(--raise);
+  border: 1px solid var(--line);
   transition:
-    transform 0.12s,
-    background 0.15s,
-    opacity 0.15s;
+    border-color 0.15s,
+    transform 0.12s;
 }
-button:active:not(:disabled) {
-  transform: scale(0.97);
+.field code {
+  font: 12px var(--mono);
+  color: var(--ink);
 }
-button:disabled {
-  opacity: 0.4;
-  cursor: default;
+.field .act {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--acc);
 }
-.primary {
-  background: var(--acc);
-  color: #06121a;
+.field:hover:not(:disabled),
+.field.done {
+  border-color: color-mix(in srgb, var(--acc) 55%, var(--line));
 }
-.primary:hover:not(:disabled) {
-  filter: brightness(1.08);
+.field:active:not(:disabled),
+.connect:active:not(:disabled) {
+  transform: scale(0.985);
 }
-.ghost {
-  background: transparent;
-  color: var(--muted);
-  border-color: var(--line);
+.field:disabled {
+  opacity: 0.45;
 }
-.ghost:hover:not(:disabled) {
-  color: var(--text);
-  border-color: var(--muted);
+.field::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 30%,
+    color-mix(in srgb, var(--acc) 22%, transparent) 50%,
+    transparent 70%
+  );
+  transform: translateX(-100%);
+  opacity: 0;
+  pointer-events: none;
+}
+.field.done::after {
+  animation: glint 0.7s ease-out;
+}
+.connect {
+  width: 100%;
+  height: 38px;
+  border-radius: 9px;
+  background: #5eeaff;
+  color: var(--acc-ink);
+  font-weight: 600;
+  transition:
+    opacity 0.15s,
+    transform 0.12s;
+}
+.connect:hover:not(:disabled) {
+  opacity: 0.9;
+}
+.connect:disabled {
+  opacity: 0.5;
 }
 
-@keyframes ping {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--c) 60%, transparent);
-  }
-  100% {
-    box-shadow: 0 0 0 7px transparent;
-  }
-}
 @keyframes breathe {
   50% {
-    opacity: 0.45;
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+}
+@keyframes blip {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes glint {
+  0% {
+    transform: translateX(-100%);
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(100%);
+    opacity: 1;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::after {
     animation: none !important;
+    transition: none !important;
   }
 }
 </style>

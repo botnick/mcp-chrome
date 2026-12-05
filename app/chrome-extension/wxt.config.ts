@@ -34,6 +34,7 @@ export default defineConfig({
     permissions: [
       'nativeMessaging',
       'tabs',
+      'tabGroups',
       'activeTab',
       'scripting',
       'downloads',
@@ -44,7 +45,6 @@ export default defineConfig({
       'bookmarks',
       'offscreen',
       'storage',
-      'declarativeNetRequest',
       'alarms',
     ],
     host_permissions: ['<all_urls>'],
@@ -52,14 +52,6 @@ export default defineConfig({
       default_popup: 'popup.html',
       default_title: 'Chrome MCP',
     },
-    web_accessible_resources: [
-      {
-        resources: [
-          '/inject-scripts/*', // Allow helper files injected by content scripts
-        ],
-        matches: ['<all_urls>'],
-      },
-    ],
   },
   vite: (env) => ({
     plugins: [

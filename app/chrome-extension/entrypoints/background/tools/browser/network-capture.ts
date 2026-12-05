@@ -13,6 +13,8 @@ interface NetworkCaptureToolParams {
   maxCaptureTime?: number;
   inactivityTimeout?: number;
   includeStatic?: boolean;
+  maxRequests?: number;
+  tabId?: number;
 }
 
 /**
@@ -111,6 +113,8 @@ class NetworkCaptureTool extends BaseBrowserToolExecutor {
       maxCaptureTime: args.maxCaptureTime,
       inactivityTimeout: args.inactivityTimeout,
       includeStatic: args.includeStatic,
+      maxRequests: args.maxRequests,
+      tabId: args.tabId,
     });
 
     return decorateJsonResult(result, { backend, needResponseBody: wantBody });

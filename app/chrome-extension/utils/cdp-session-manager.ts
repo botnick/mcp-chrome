@@ -13,6 +13,18 @@ const DEBUGGER_PROTOCOL_VERSION = '1.3';
 class CDPSessionManager {
   private sessions = new Map<number, TabSessionState>();
 
+  constructor() {
+    // Chrome detaches us when the tab closes/navigates to a restricted page or the user
+    // clicks "Cancel" on the infobar; drop the stale state so the next attach is fresh.
+    try {
+      chrome.debugger?.onDetach?.addListener((source) => {
+        if (typeof source.tabId === 'number') this.sessions.delete(source.tabId);
+      });
+    } catch {
+      // not available in this context
+    }
+  }
+
   private getState(tabId: number): TabSessionState | undefined {
     return this.sessions.get(tabId);
   }
@@ -42,14 +54,33 @@ class CDPSessionManager {
         });
         return;
       }
-      // Another client (DevTools/other extension) is attached
-      throw new Error(
-        `Debugger is already attached to tab ${tabId} by another client (e.g., DevTools/extension)`,
-      );
+      // Another client (open DevTools, another extension) is attached. Since Chrome 63 the
+      // protocol supports multiple clients per target and chrome.debugger.attach() succeeds
+      // alongside DevTools, so try instead of refusing up front; only a real failure errors.
     }
 
     // Attach freshly
-    await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
+    try {
+      await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/already attached/i.test(msg)) {
+        // We are attached through an untracked path (e.g. state lost on SW restart): adopt it.
+        const again = await chrome.debugger.getTargets();
+        if (
+          again.some((t) => t.tabId === tabId && t.attached && t.extensionId === chrome.runtime.id)
+        ) {
+          this.setState(tabId, { refCount: 1, owners: new Set([owner]), attachedByUs: true });
+          return;
+        }
+      }
+      throw new Error(
+        `Cannot attach the debugger to tab ${tabId}: ${msg}` +
+          (existing
+            ? '. Another debugger client (DevTools or another extension) is attached to this tab — close DevTools for this tab or disable the other extension and retry.'
+            : ''),
+      );
+    }
     this.setState(tabId, { refCount: 1, owners: new Set([owner]), attachedByUs: true });
   }
 
