@@ -4,6 +4,18 @@ All notable changes to this fork are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier history belongs to the upstream
 project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
+## [Unreleased]
+
+### Changed
+
+- One agent tab per MCP session. The server sends the session id with every tool call and the
+  extension keeps a tab for each session, so several clients can work at once without driving
+  each other's tab. A call without `tabId` acts on the caller's own tab only; a session with no
+  tab yet gets an error that says to call `chrome_navigate` first (which opens one). An explicit
+  `tabId` still works for any tab. `chrome_close_tabs` with no arguments closes only the caller's
+  own tab, and `chrome_network_capture` `stop` ends only the caller's capture. Tabs of a session
+  that has gone away are left open and are not handed to new sessions.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
