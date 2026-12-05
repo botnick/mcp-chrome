@@ -3,7 +3,13 @@ import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from '@/common/tools';
 import { captureFrameOnAction, isAutoCaptureActive } from './gif-recorder';
 import { buildUrlPatterns, normalizeNavigateUrl } from '../tool-guards';
-import { getAgentTab, isAgentGroupTab, openAgentTab, setAgentTab } from '../agent-workspace';
+import {
+  getAgentTab,
+  isAgentGroupTab,
+  openAgentTab,
+  sessionOf,
+  setAgentTab,
+} from '../agent-workspace';
 
 /**
  * chrome.tabs.query with match patterns. One invalid pattern makes the whole query throw,
@@ -90,6 +96,8 @@ class NavigateTool extends BaseBrowserToolExecutor {
     } = args;
     const background = this.resolveBackground(args.background);
     const url = typeof rawUrl === 'string' ? normalizeNavigateUrl(rawUrl) : rawUrl;
+    // MCP session of the caller: its own agent tab is the only tab a call without tabId may touch.
+    const sid = sessionOf(args);
 
     console.log(
       `Attempting to ${refresh ? 'refresh current tab' : `open URL: ${url}`} with options:`,
@@ -100,7 +108,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
       // Handle refresh option first
       if (refresh) {
         console.log('Refreshing current active tab');
-        const targetTab = await this.resolveTab({ tabId, windowId });
+        const targetTab = await this.resolveTab(args);
         if (!targetTab.id) return createErrorResponse('No target tab found to refresh');
         await chrome.tabs.reload(targetTab.id);
 
@@ -136,7 +144,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
       // Handle history navigation: url="back" or url="forward"
       if (url === 'back' || url === 'forward') {
-        const targetTab = await this.resolveTab({ tabId, windowId });
+        const targetTab = await this.resolveTab(args);
         if (!targetTab.id) {
           return createErrorResponse('No target tab found for history navigation');
         }
@@ -257,10 +265,11 @@ class NavigateTool extends BaseBrowserToolExecutor {
       const explicitTab = await this.tryGetTab(tabId);
       // Only reuse a matching tab that belongs to the agent (MCP group or its current tab):
       // returning one of the human's tabs would make later calls act in it.
-      const agentTab = explicitTab ? null : await getAgentTab();
+      const agentTab = explicitTab ? null : await getAgentTab(sid);
       const ownCandidates: chrome.tabs.Tab[] = [];
       for (const t of candidateTabs) {
-        if (t.id === agentTab?.id || (await isAgentGroupTab(t))) ownCandidates.push(t);
+        // A session only reuses its own tab: another session's tab (also in the MCP group) is not ours.
+        if (t.id === agentTab?.id || (!sid && (await isAgentGroupTab(t)))) ownCandidates.push(t);
       }
       const existingTab = explicitTab || pickBestMatch(url, ownCandidates);
       if (existingTab?.id !== undefined) {
@@ -280,7 +289,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
         console.log(`Activated existing Tab ID: ${existingTab.id}`);
         // Get updated tab information and return it
         const updatedTab = await chrome.tabs.get(existingTab.id);
-        await setAgentTab(existingTab.id);
+        await setAgentTab(existingTab.id, sid);
 
         // Trigger auto-capture on existing tab activation
         await this.triggerAutoCapture(updatedTab.id!, updatedTab.url);
@@ -315,7 +324,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
           target = await chrome.tabs.get(agentTab.id);
           message = "Navigated the agent's tab (MCP group, background)";
         } else {
-          target = await openAgentTab(url);
+          target = await openAgentTab(url, sid);
           message = 'Opened URL in a new background tab in the "MCP" tab group';
         }
         if (target.id) await this.triggerAutoCapture(target.id, target.url);
@@ -352,7 +361,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
           // Trigger auto-capture if the new window has a tab
           const firstTab = newWindow.tabs?.[0];
-          if (firstTab?.id) await setAgentTab(firstTab.id);
+          if (firstTab?.id) await setAgentTab(firstTab.id, sid);
           if (firstTab?.id) {
             await this.triggerAutoCapture(firstTab.id, firstTab.url);
           }
@@ -404,7 +413,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
             `URL opened in new Tab ID: ${newTab.id} in existing Window ID: ${targetWindow.id}`,
           );
 
-          if (newTab.id) await setAgentTab(newTab.id);
+          if (newTab.id) await setAgentTab(newTab.id, sid);
           // Trigger auto-capture on new tab
           if (newTab.id) {
             await this.triggerAutoCapture(newTab.id, newTab.url);
@@ -442,7 +451,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
             // Trigger auto-capture if fallback window has a tab
             const firstTab = fallbackWindow.tabs?.[0];
-            if (firstTab?.id) await setAgentTab(firstTab.id);
+            if (firstTab?.id) await setAgentTab(firstTab.id, sid);
             if (firstTab?.id) {
               await this.triggerAutoCapture(firstTab.id, firstTab.url);
             }
@@ -500,6 +509,7 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
 
   async execute(args: CloseTabsToolParams): Promise<ToolResult> {
     const { tabIds, url } = args;
+    const sid = sessionOf(args);
     let urlPattern = url;
     console.log(`Attempting to close tabs with options:`, args);
 
@@ -634,8 +644,9 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
         };
       }
 
-      // No tabIds or URL: close the agent's own tab — never the user's active tab.
-      const activeTab = await getAgentTab();
+      // No tabIds or URL: close the agent's own tab (the caller's own, for a session) — never
+      // the user's active tab and never another session's tab.
+      const activeTab = await getAgentTab(sid);
       if (!activeTab || !activeTab.id || !(await isAgentGroupTab(activeTab))) {
         return createErrorResponse(
           'No agent-owned ("MCP" group) tab to close. Pass tabIds (see get_windows_and_tabs) or url.',

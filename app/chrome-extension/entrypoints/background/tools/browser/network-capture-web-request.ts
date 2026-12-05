@@ -1,6 +1,11 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { openAgentTab } from '../agent-workspace';
+import {
+  NO_SESSION_CAPTURE_MESSAGE,
+  openAgentTab,
+  sessionCaptureTab,
+  sessionOf,
+} from '../agent-workspace';
 import { LIMITS, NETWORK_FILTERS } from '@/common/constants';
 
 // Static resource file extensions
@@ -833,7 +838,7 @@ class NetworkCaptureStartTool extends BaseBrowserToolExecutor {
         } else {
           // Create new tab
           console.log(`NetworkCaptureV2: Creating new tab with URL: ${targetUrl}`);
-          tabToOperateOn = await openAgentTab(targetUrl);
+          tabToOperateOn = await openAgentTab(targetUrl, sessionOf(args));
 
           // Wait for page to load
           await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -902,7 +907,7 @@ class NetworkCaptureStopTool extends BaseBrowserToolExecutor {
     NetworkCaptureStopTool.instance = this;
   }
 
-  async execute(): Promise<ToolResult> {
+  async execute(args?: unknown): Promise<ToolResult> {
     console.log(`NetworkCaptureStopTool: Executing`);
 
     try {
@@ -913,7 +918,7 @@ class NetworkCaptureStopTool extends BaseBrowserToolExecutor {
       }
 
       // Get all tabs currently capturing
-      const ongoingCaptures = Array.from(startTool.captureData.keys());
+      let ongoingCaptures = Array.from(startTool.captureData.keys());
       console.log(
         `NetworkCaptureStopTool: Found ${ongoingCaptures.length} ongoing captures: ${ongoingCaptures.join(', ')}`,
       );
@@ -921,6 +926,10 @@ class NetworkCaptureStopTool extends BaseBrowserToolExecutor {
       if (ongoingCaptures.length === 0) {
         return createErrorResponse('No active network captures found in any tab.');
       }
+      const own = await sessionCaptureTab(args, ongoingCaptures);
+      if (sessionOf(args) && own === undefined)
+        return createErrorResponse(NO_SESSION_CAPTURE_MESSAGE);
+      if (own !== undefined) ongoingCaptures = [own];
 
       // Get current active tab
       const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });

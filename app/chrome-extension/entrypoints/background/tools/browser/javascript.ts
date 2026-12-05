@@ -22,6 +22,7 @@ import {
   sanitizeAndLimitOutput,
   sanitizeText,
 } from '@/utils/output-sanitizer';
+import { getAgentTab, sessionOf } from '../agent-workspace';
 
 // ============================================================================
 // Constants
@@ -414,7 +415,7 @@ class JavaScriptTool extends BaseBrowserToolExecutor {
       }
 
       // Resolve target tab
-      const tab = await this.resolveTargetTab(args.tabId);
+      const tab = await this.resolveTargetTab(args);
       if (!tab) {
         return createErrorResponse(
           typeof args.tabId === 'number' ? `Tab not found: ${args.tabId}` : 'No active tab found',
@@ -466,10 +467,13 @@ class JavaScriptTool extends BaseBrowserToolExecutor {
     }
   }
 
-  private async resolveTargetTab(tabId?: number): Promise<chrome.tabs.Tab | null> {
-    if (typeof tabId === 'number') {
-      return this.tryGetTab(tabId);
+  private async resolveTargetTab(args: { tabId?: number }): Promise<chrome.tabs.Tab | null> {
+    if (typeof args.tabId === 'number') {
+      return this.tryGetTab(args.tabId);
     }
+    // A caller with an MCP session id only ever acts on its own tab, never the active one.
+    const sid = sessionOf(args);
+    if (sid) return getAgentTab(sid);
     try {
       return await this.getActiveTabOrThrow();
     } catch {

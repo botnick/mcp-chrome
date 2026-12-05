@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { openAgentTab } from '../agent-workspace';
+import { openAgentTab, sessionOf } from '../agent-workspace';
 import { TOOL_NAMES } from '@/common/tools';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 import {
@@ -212,10 +212,10 @@ class ConsoleTool extends BaseBrowserToolExecutor {
         targetTab = t;
       } else if (url) {
         // Navigate to the specified URL
-        targetTab = await this.navigateToUrl(url, background === true, windowId);
+        targetTab = await this.navigateToUrl(url, background === true, windowId, sessionOf(args));
       } else {
         // Agent's current tab (or the active tab of windowId)
-        targetTab = await this.resolveTab({ windowId });
+        targetTab = await this.resolveTab(args);
       }
 
       if (!targetTab?.id) {
@@ -342,6 +342,7 @@ class ConsoleTool extends BaseBrowserToolExecutor {
     url: string,
     background = true,
     windowId?: number,
+    sessionId?: string,
   ): Promise<chrome.tabs.Tab> {
     // Check if URL is already open
     const existingTabs = await chrome.tabs.query({ url });
@@ -360,7 +361,7 @@ class ConsoleTool extends BaseBrowserToolExecutor {
       if (typeof windowId === 'number') createInfo.windowId = windowId;
       const newTab =
         background && typeof windowId !== 'number'
-          ? await openAgentTab(url)
+          ? await openAgentTab(url, sessionId)
           : await chrome.tabs.create(createInfo);
       // Wait for tab to be ready
       await this.waitForTabReady(newTab.id!);

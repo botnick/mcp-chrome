@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { openAgentTab } from '../agent-workspace';
+import { openAgentTab, sessionOf } from '../agent-workspace';
 import { TOOL_NAMES } from '@/common/tools';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 
@@ -64,7 +64,7 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
           // Create new tab with the URL
           console.log(`No existing tab found with URL: ${url}, creating new tab`);
           tab = background
-            ? await openAgentTab(url)
+            ? await openAgentTab(url, sessionOf(args))
             : await chrome.tabs.create({ url, active: true });
 
           // Wait for page to load

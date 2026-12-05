@@ -155,7 +155,9 @@ pub struct Mcp {
 
 impl Mcp {
     /// Handle one request (`Some(response)`) or notification/response (`None`).
-    pub fn handle(&self, msg: &Value) -> Option<Value> {
+    /// `session` is the MCP session id of an HTTP client (`None` for stdio): it travels with
+    /// every tool call so the extension can keep one agent tab per session.
+    pub fn handle(&self, msg: &Value, session: Option<&str>) -> Option<Value> {
         if !is_request(msg) {
             return None; // notifications/initialized, notifications/cancelled, ...
         }
@@ -182,20 +184,20 @@ impl Mcp {
                     .filter(|a| truthy(a))
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                self.call_tool(name, args)
+                self.call_tool(name, args, session)
             }
             _ => return Some(rpc_error(id, -32601, "Method not found")),
         };
         Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
     }
 
-    pub fn call_tool(&self, name: &str, mut args: Value) -> Value {
+    pub fn call_tool(&self, name: &str, mut args: Value, session: Option<&str>) -> Value {
         if name == "chrome_upload_file" {
             if let Err(e) = spill_large_upload(&mut args) {
                 return error_result(&format!("Error calling tool: {e}"));
             }
         }
-        let payload = json!({"name": name, "args": args});
+        let payload = tool_payload(name, args, session);
         match self.hub.request(payload, "call_tool", self.tool_timeout_ms) {
             Err(HubError::TooLarge(n)) => error_result(&format!(
                 "Error calling tool: arguments are {n} bytes; Chrome's native messaging limit \
@@ -218,6 +220,16 @@ impl Mcp {
             }
         }
     }
+}
+
+/// What the extension receives for one tool call. `sessionId` is present only for a caller
+/// that has an MCP session; without it the extension keeps its shared-workspace behaviour.
+fn tool_payload(name: &str, args: Value, session: Option<&str>) -> Value {
+    let mut payload = json!({"name": name, "args": args});
+    if let Some(id) = session.filter(|s| !s.is_empty()) {
+        payload["sessionId"] = json!(id);
+    }
+    payload
 }
 
 pub fn error_result(text: &str) -> Value {
@@ -315,6 +327,24 @@ pub fn promote_images(mut result: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_payload_carries_the_session_only_when_there_is_one() {
+        let args = json!({"url": "https://example.com"});
+        assert_eq!(
+            tool_payload("chrome_navigate", args.clone(), Some("s-1")),
+            json!({"name": "chrome_navigate", "args": args, "sessionId": "s-1"})
+        );
+        assert_eq!(
+            tool_payload("chrome_navigate", args.clone(), None),
+            json!({"name": "chrome_navigate", "args": args})
+        );
+        assert_eq!(
+            tool_payload("chrome_navigate", args.clone(), Some("")),
+            json!({"name": "chrome_navigate", "args": args}),
+            "an empty id is no session"
+        );
+    }
 
     #[test]
     fn embedded_tools_are_valid() {

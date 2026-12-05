@@ -232,13 +232,16 @@ impl Server {
             }
         }
         let mut responses: Vec<Value> = if requests.len() == 1 {
-            requests.iter().filter_map(|m| self.mcp.handle(m)).collect()
+            requests
+                .iter()
+                .filter_map(|m| self.mcp.handle(m, Some(session)))
+                .collect()
         } else {
             // Batches run concurrently, like the SDK did.
             thread::scope(|s| {
                 let handles: Vec<_> = requests
                     .iter()
-                    .map(|m| s.spawn(move || self.mcp.handle(m)))
+                    .map(|m| s.spawn(move || self.mcp.handle(m, Some(session))))
                     .collect();
                 handles
                     .into_iter()

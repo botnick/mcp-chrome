@@ -276,6 +276,7 @@ fn respond(msg: Value, w: &Mutex<ChildStdin>, events: &Sender<Value>) {
             match msg["payload"]["name"].as_str().unwrap_or("") {
                 "echo" => reply(text(args["msg"].as_str().unwrap_or("").to_string())),
                 "args" => reply(text(args.to_string())),
+                "session" => reply(text(msg["payload"]["sessionId"].to_string())),
                 "image" => reply(text(
                     json!({"base64Data":"iVBORw0KGgo=","mimeType":"image/png","width":10})
                         .to_string(),
@@ -616,6 +617,34 @@ fn tool_calls_through_the_bridge() {
         m.call("echo", json!({"msg": "still here"}))["content"][0]["text"],
         "still here"
     );
+    ext.kill();
+}
+
+#[test]
+fn each_mcp_session_reaches_the_extension_under_its_own_id() {
+    let s = Server::start("sessions");
+    let a = Mcp::init(s.port);
+    let b = Mcp::init(s.port);
+    assert_ne!(a.sid, b.sid);
+    let ext = FakeExt::connect(&s);
+    let sent = |m: &Mcp| -> Value {
+        let r = m.call("session", json!({}));
+        serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    for _ in 0..3 {
+        assert_eq!(sent(&a), json!(a.sid));
+        assert_eq!(sent(&b), json!(b.sid));
+    }
+    // A batch carries the id on every call in it.
+    let (st, _, body) = a.post(&json!([
+        {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"session","arguments":{}}},
+        {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"session","arguments":{}}},
+    ]));
+    assert_eq!(st, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    for r in v.as_array().unwrap() {
+        assert_eq!(r["result"]["content"][0]["text"], json!(a.sid).to_string());
+    }
     ext.kill();
 }
 

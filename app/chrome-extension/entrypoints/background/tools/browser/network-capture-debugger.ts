@@ -1,6 +1,11 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { openAgentTab } from '../agent-workspace';
+import {
+  NO_SESSION_CAPTURE_MESSAGE,
+  openAgentTab,
+  sessionCaptureTab,
+  sessionOf,
+} from '../agent-workspace';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 import { NETWORK_FILTERS } from '@/common/constants';
 
@@ -808,7 +813,7 @@ class NetworkDebuggerStartTool extends BaseBrowserToolExecutor {
           tabToOperateOn = existingTabs[0];
           // Do not steal focus by default; debugger only needs the tab id
         } else {
-          tabToOperateOn = await openAgentTab(targetUrl);
+          tabToOperateOn = await openAgentTab(targetUrl, sessionOf(args));
           // Wait for tab to be somewhat ready. A better way is to listen to tabs.onUpdated status='complete'
           // but for debugger attachment, it just needs the tabId.
           await new Promise((resolve) => setTimeout(resolve, 500)); // Short delay
@@ -886,7 +891,7 @@ class NetworkDebuggerStopTool extends BaseBrowserToolExecutor {
     NetworkDebuggerStopTool.instance = this;
   }
 
-  async execute(): Promise<ToolResult> {
+  async execute(args?: unknown): Promise<ToolResult> {
     console.log(`NetworkDebuggerStopTool: Executing command.`);
 
     const startTool = NetworkDebuggerStartTool.instance;
@@ -897,7 +902,7 @@ class NetworkDebuggerStopTool extends BaseBrowserToolExecutor {
     }
 
     // Get all tabs currently capturing
-    const ongoingCaptures = Array.from(startTool['captureData'].keys());
+    let ongoingCaptures = Array.from(startTool['captureData'].keys());
     console.log(
       `NetworkDebuggerStopTool: Found ${ongoingCaptures.length} ongoing captures: ${ongoingCaptures.join(', ')}`,
     );
@@ -905,6 +910,10 @@ class NetworkDebuggerStopTool extends BaseBrowserToolExecutor {
     if (ongoingCaptures.length === 0) {
       return createErrorResponse('No active network captures found in any tab.');
     }
+    const own = await sessionCaptureTab(args, ongoingCaptures);
+    if (sessionOf(args) && own === undefined)
+      return createErrorResponse(NO_SESSION_CAPTURE_MESSAGE);
+    if (own !== undefined) ongoingCaptures = [own];
 
     // Get current active tab
     const activeTabs = await chrome.tabs.query({ active: true, currentWindow: true });

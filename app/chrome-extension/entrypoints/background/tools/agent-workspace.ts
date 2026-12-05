@@ -9,16 +9,57 @@
  *   3. otherwise the active tab of the current window — which then becomes the agent's
  *      current tab, so later calls stay on it even after the human switches tabs.
  *
- * One shared workspace (no per-client leases). State lives in chrome.storage.session so
- * it survives service-worker restarts but not a browser restart.
+ * Per-session mode: when the server passes an MCP session id (HTTP clients), every session
+ * has its OWN agent tab, so two clients never drive each other's tab:
+ *   - a call without tabId uses that session's tab and nothing else (no "active tab of the
+ *     MCP group", no active tab of the window) — if the session has none yet, the tool
+ *     fails with NO_SESSION_TAB_MESSAGE, except chrome_navigate which opens one;
+ *   - an explicit tabId still works for any tab (clients can hand tabs to each other);
+ *   - a session that vanished (evicted, expired, server restart) leaves its tabs where they
+ *     are: they are never closed for it, and a new session does not inherit them.
+ * Without a session id (stdio) the shared behaviour above is unchanged.
+ *
+ * State lives in chrome.storage.session so it survives service-worker restarts but not a
+ * browser restart.
  */
 
 export const AGENT_GROUP_TITLE = 'MCP';
 const AGENT_GROUP_COLOR = 'cyan';
 const STORAGE_KEY = 'mcpAgentWorkspace';
 
+/** Error text for a session-scoped call that has no tab yet. */
+export const NO_SESSION_TAB_MESSAGE =
+  'No tab for this session: call chrome_navigate first or pass tabId (see get_windows_and_tabs).';
+
+/** Sessions kept in storage; the oldest-used are forgotten first (their tabs are left alone). */
+export const MAX_SESSIONS = 256;
+
+interface SessionEntry {
+  tabId?: number;
+  used: number;
+}
+
 interface WorkspaceState {
   agentTabId?: number;
+  sessions?: Record<string, SessionEntry>;
+}
+
+/**
+ * The MCP session id travels with the call under this symbol key (not a string key): it is
+ * copied by object spread, but never serialized into tool results or sent to a page.
+ */
+export const SESSION_KEY: unique symbol = Symbol.for('mcp-chrome.session');
+
+/** Session id attached to a tool call's args, if any. */
+export function sessionOf(args: unknown): string | undefined {
+  const id = (args as any)?.[SESSION_KEY];
+  return typeof id === 'string' && id ? id : undefined;
+}
+
+/** Copy of args that carries the session id. */
+export function withSession<T extends object>(args: T, sessionId: string | undefined): T {
+  if (!sessionId) return args;
+  return { ...args, [SESSION_KEY]: sessionId };
 }
 
 let cache: WorkspaceState | null = null;
@@ -43,6 +84,31 @@ async function saveState(state: WorkspaceState): Promise<void> {
   }
 }
 
+/**
+ * Change the state in place, then persist. The change itself has no await in it, so calls
+ * that run concurrently (several sessions at once) cannot overwrite each other's entry.
+ */
+async function mutate(change: (state: WorkspaceState) => void): Promise<void> {
+  const state = await loadState();
+  change(state);
+  await saveState(state);
+}
+
+/** Record that this session was used now and cap the table. */
+function touchSession(state: WorkspaceState, sessionId: string): SessionEntry {
+  const sessions = (state.sessions ??= {});
+  const entry = (sessions[sessionId] ??= { used: 0 });
+  entry.used = Date.now();
+  const ids = Object.keys(sessions);
+  if (ids.length > MAX_SESSIONS) {
+    ids
+      .sort((a, b) => sessions[a].used - sessions[b].used)
+      .slice(0, ids.length - MAX_SESSIONS)
+      .forEach((id) => delete sessions[id]);
+  }
+  return entry;
+}
+
 async function getTab(tabId: number | undefined): Promise<chrome.tabs.Tab | null> {
   if (typeof tabId !== 'number') return null;
   try {
@@ -64,15 +130,43 @@ async function findAgentGroups(windowId?: number): Promise<chrome.tabGroups.TabG
   }
 }
 
-/** Remember the tab the agent is working in. */
-export async function setAgentTab(tabId: number): Promise<void> {
+/** Remember the tab the agent (or the given session) is working in. */
+export async function setAgentTab(tabId: number, sessionId?: string): Promise<void> {
+  if (sessionId) {
+    await mutate((state) => {
+      touchSession(state, sessionId).tabId = tabId;
+    });
+    return;
+  }
   const state = await loadState();
   if (state.agentTabId === tabId) return;
-  await saveState({ ...state, agentTabId: tabId });
+  await mutate((st) => {
+    st.agentTabId = tabId;
+  });
 }
 
-/** The agent's current tab if it still exists (see module doc for the order). */
-export async function getAgentTab(): Promise<chrome.tabs.Tab | null> {
+/** The session's own tab if it still exists; never anything else. */
+async function getSessionTab(sessionId: string): Promise<chrome.tabs.Tab | null> {
+  const state = await loadState();
+  const entry = state.sessions?.[sessionId];
+  if (!entry) return null;
+  const tab = await getTab(entry.tabId);
+  if (tab) return tab;
+  if (entry.tabId !== undefined) {
+    await mutate((st) => {
+      const e = st.sessions?.[sessionId];
+      if (e && e.tabId === entry.tabId) e.tabId = undefined;
+    });
+  }
+  return null;
+}
+
+/**
+ * The agent's current tab if it still exists (see module doc for the order). With a
+ * session id: only that session's own tab.
+ */
+export async function getAgentTab(sessionId?: string): Promise<chrome.tabs.Tab | null> {
+  if (sessionId) return getSessionTab(sessionId);
   for (const group of await findAgentGroups()) {
     try {
       const [active] = await chrome.tabs.query({ active: true, windowId: group.windowId });
@@ -87,7 +181,7 @@ export async function getAgentTab(): Promise<chrome.tabs.Tab | null> {
   const state = await loadState();
   const tab = await getTab(state.agentTabId);
   if (tab) return tab;
-  if (state.agentTabId !== undefined) await saveState({ ...state, agentTabId: undefined });
+  if (state.agentTabId !== undefined) await mutate((st) => (st.agentTabId = undefined));
   return null;
 }
 
@@ -102,8 +196,12 @@ export async function isAgentGroupTab(tab: chrome.tabs.Tab): Promise<boolean> {
   }
 }
 
-/** Default tab for a call without tabId: MCP-group/agent tab, else the active tab. */
-export async function resolveDefaultTab(): Promise<chrome.tabs.Tab | null> {
+/**
+ * Default tab for a call without tabId: MCP-group/agent tab, else the active tab.
+ * With a session id: the session's own tab, or null (never the human's active tab).
+ */
+export async function resolveDefaultTab(sessionId?: string): Promise<chrome.tabs.Tab | null> {
+  if (sessionId) return getSessionTab(sessionId);
   const agent = await getAgentTab();
   if (agent) return agent;
   const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -145,7 +243,7 @@ export async function addToAgentGroup(tab: chrome.tabs.Tab): Promise<void> {
  * Open a new BACKGROUND tab for the agent in the "MCP" group of the last-focused normal
  * window (never activates it, never focuses the window) and make it the agent's tab.
  */
-export async function openAgentTab(url: string): Promise<chrome.tabs.Tab> {
+export async function openAgentTab(url: string, sessionId?: string): Promise<chrome.tabs.Tab> {
   let windowId: number | undefined;
   const [existingGroup] = await findAgentGroups();
   if (existingGroup) windowId = existingGroup.windowId;
@@ -166,6 +264,24 @@ export async function openAgentTab(url: string): Promise<chrome.tabs.Tab> {
     tab = await chrome.tabs.create({ url, windowId, active: false });
   }
   await addToAgentGroup(tab);
-  if (typeof tab.id === 'number') await setAgentTab(tab.id);
+  if (typeof tab.id === 'number') await setAgentTab(tab.id, sessionId);
   return (await getTab(tab.id)) || tab;
 }
+
+/**
+ * For a stop call from a session: the one captured tab that is the session's (explicit tabId,
+ * else its own tab), or undefined. A session never ends another session's capture.
+ */
+export async function sessionCaptureTab(
+  args: unknown,
+  captured: number[],
+): Promise<number | undefined> {
+  const sessionId = sessionOf(args);
+  if (!sessionId) return undefined;
+  const explicit = (args as any)?.tabId;
+  const id = typeof explicit === 'number' ? explicit : (await getAgentTab(sessionId))?.id;
+  return id !== undefined && captured.includes(id) ? id : undefined;
+}
+
+export const NO_SESSION_CAPTURE_MESSAGE =
+  'No network capture for this session: it has none running on its own tab (pass tabId to stop a specific one).';

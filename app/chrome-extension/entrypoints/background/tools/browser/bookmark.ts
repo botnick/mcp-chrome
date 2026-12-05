@@ -2,6 +2,7 @@ import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from '@/common/tools';
 import { getMessage } from '@/utils/i18n';
+import { getAgentTab, sessionOf } from '../agent-workspace';
 
 /**
  * Bookmark search tool parameters interface
@@ -376,8 +377,14 @@ class BookmarkAddTool extends BaseBrowserToolExecutor {
       let bookmarkTitle = title;
 
       if (!bookmarkUrl) {
-        // Get current active tab
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        // Get current active tab (a session's own tab, for a caller with an MCP session id)
+        const sid = sessionOf(args);
+        const own = sid ? await getAgentTab(sid) : null;
+        const tabs = sid
+          ? own
+            ? [own]
+            : []
+          : await chrome.tabs.query({ active: true, currentWindow: true });
         if (!tabs[0] || !tabs[0].url) {
           // tab.url might be undefined (e.g., chrome:// pages)
           return createErrorResponse('No active tab with valid URL found, and no URL provided');
