@@ -56,7 +56,7 @@ type PickerMessage = UiPingMessage | UiShowMessage | UiUpdateMessage | UiHideMes
 
 export default defineContentScript({
   matches: ['<all_urls>'],
-  runAt: 'document_idle',
+  registration: 'runtime', // injected on demand by chrome_request_element_selection — never on normal page loads
 
   main() {
     // Only mount UI in the top frame

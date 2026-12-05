@@ -156,12 +156,24 @@ export async function canvasToDataURL(
  */
 export async function compressImage(
   imageDataUrl: string,
-  options: { scale?: number; quality?: number; format?: 'image/jpeg' | 'image/webp' },
-): Promise<{ dataUrl: string; mimeType: string }> {
-  const { scale = 1.0, quality = 0.8, format = 'image/jpeg' } = options;
+  options: {
+    scale?: number;
+    quality?: number;
+    format?: 'image/jpeg' | 'image/webp';
+    maxWidth?: number;
+    maxHeight?: number;
+  },
+): Promise<{ dataUrl: string; mimeType: string; width: number; height: number }> {
+  const { quality = 0.8, format = 'image/jpeg', maxWidth, maxHeight } = options;
+  let { scale = 1.0 } = options;
 
   // 1. Create an ImageBitmap from the original data URL for efficient drawing.
   const imageBitmap = await createImageBitmapFromUrl(imageDataUrl);
+
+  // Fit inside maxWidth x maxHeight: vision models downsample anything larger themselves,
+  // which silently shifts the coordinate space. Capping here keeps coordinates exact.
+  if (maxWidth && imageBitmap.width * scale > maxWidth) scale = maxWidth / imageBitmap.width;
+  if (maxHeight && imageBitmap.height * scale > maxHeight) scale = maxHeight / imageBitmap.height;
 
   // 2. Calculate the new dimensions based on the scale factor.
   const newWidth = Math.round(imageBitmap.width * scale);
@@ -190,5 +202,5 @@ export async function compressImage(
     reader.readAsDataURL(compressedDataUrl);
   });
 
-  return { dataUrl, mimeType: format };
+  return { dataUrl, mimeType: format, width: newWidth, height: newHeight };
 }

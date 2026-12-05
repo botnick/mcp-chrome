@@ -45,18 +45,12 @@ class ReadPageTool extends BaseBrowserToolExecutor {
     const userControlled = requestedDepth !== undefined || !!focusRefId;
 
     try {
-      // Tip text returned to callers to guide next action
-      const standardTips =
-        "If the specific element you need is missing from the returned data, use the 'screenshot' tool to capture the current viewport and confirm the element's on-screen coordinates. Also note: 'markedElements' are user-marked elements and have the highest priority when choosing targets.";
+      const findQuery = typeof (args as any)?.find === 'string' ? (args as any).find.trim() : '';
 
       const explicit = await this.tryGetTab(args?.tabId);
       const tab = explicit || (await this.getActiveTabOrThrowInWindow(args?.windowId));
       if (!tab.id)
         return createErrorResponse(ERROR_MESSAGES.TAB_NOT_FOUND + ': Active tab has no ID');
-
-      // Load any user-marked elements for this URL (priority hints)
-      const currentUrl = String(tab.url || '');
-      const userMarkers: any[] = []; // markers feature removed
 
       // Inject helper in ISOLATED world to enable chrome.runtime messaging
       // Inject into all frames to support same-origin iframe operations
@@ -99,16 +93,6 @@ class ReadPageTool extends BaseBrowserToolExecutor {
       // Skip sparse heuristics when user explicitly controls output
       const isSparse = !userControlled && lines < 10 && refCount < 3;
 
-      // Build user-marked elements for inclusion
-      const markedElements = userMarkers.map((m) => ({
-        name: m.name,
-        selector: m.selector,
-        selectorType: m.selectorType || 'css',
-        urlMatch: { type: m.matchType, origin: m.origin, path: m.path },
-        source: 'marker',
-        priority: 'highest',
-      }));
-
       // Helper to convert elements array to pageContent format
       const formatElementsAsPageContent = (elements: any[]): string => {
         const out: string[] = [];
@@ -131,30 +115,24 @@ class ReadPageTool extends BaseBrowserToolExecutor {
         return out.join('\n');
       };
 
-      // Unified base payload structure - consistent keys for stable contract
-      const basePayload: Record<string, any> = {
-        success: true,
-        filter: filter || 'all',
-        pageContent,
-        tips: standardTips,
-        viewport: treeOk ? resp.viewport : { width: null, height: null, dpr: null },
-        stats: stats || { processed: 0, included: 0, durationMs: 0 },
-        refMapCount: refCount,
-        sparse: treeOk ? isSparse : false,
-        depth: requestedDepth ?? null,
-        focus: focusRefId ? { refId: focusRefId, found: treeOk } : null,
-        markedElements,
-        elements: [],
-        count: 0,
-        fallbackUsed: false,
-        fallbackSource: null,
-        reason: null,
-      };
-
-      // Normal path: return tree
-      if (treeOk && !isSparse) {
+      // Normal path: return the tree as plain text (no JSON envelope — escaped newlines,
+      // repeated tips and zeroed fields cost tokens on every call).
+      if (treeOk && (!isSparse || findQuery)) {
+        const vp = resp.viewport || {};
+        let body = pageContent;
+        let head = `viewport ${vp.width}x${vp.height} · ${refCount} refs`;
+        if (findQuery) {
+          const q = findQuery.toLowerCase();
+          const hits = pageContent
+            .split('\n')
+            .filter((l: string) => l.toLowerCase().includes(q))
+            .map((l: string) => l.trim());
+          head += ` · find "${findQuery}": ${hits.length} match${hits.length === 1 ? '' : 'es'}`;
+          body = hits.slice(0, 50).join('\n');
+          if (hits.length > 50) body += `\n… ${hits.length - 50} more`;
+        }
         return {
-          content: [{ type: 'text', text: JSON.stringify(basePayload) }],
+          content: [{ type: 'text', text: `${head}\n${body}` }],
           isError: false,
         };
       }
@@ -178,31 +156,17 @@ class ReadPageTool extends BaseBrowserToolExecutor {
         });
 
         if (fallback && fallback.success && Array.isArray(fallback.elements)) {
-          const limited = fallback.elements.slice(0, 150);
-          // Merge user markers at the front, de-duplicated by selector
-          const markerEls = userMarkers.map((m) => ({
-            type: 'marker',
-            selector: m.selector,
-            text: m.name,
-            selectorType: m.selectorType || 'css',
-            isInteractive: true,
-            source: 'marker',
-            priority: 'highest',
-          }));
-          const seen = new Set(markerEls.map((e) => e.selector));
-          const merged = [...markerEls, ...limited.filter((e: any) => !seen.has(e.selector))];
-
-          basePayload.fallbackUsed = true;
-          basePayload.fallbackSource = 'get_interactive_elements';
-          basePayload.reason = treeOk ? 'sparse_tree' : resp?.error || 'tree_failed';
-          basePayload.elements = merged;
-          basePayload.count = fallback.elements.length;
-          if (!basePayload.pageContent) {
-            basePayload.pageContent = formatElementsAsPageContent(merged);
-          }
-
+          // Sparse/failed tree: list interactive elements once, as plain text.
+          const reason = treeOk ? 'sparse tree' : resp?.error || 'tree failed';
+          const body = formatElementsAsPageContent(fallback.elements);
+          const head = `fallback: ${fallback.elements.length} interactive elements (${reason})`;
           return {
-            content: [{ type: 'text', text: JSON.stringify(basePayload) }],
+            content: [
+              {
+                type: 'text',
+                text: pageContent ? `${head}\n${pageContent}\n${body}` : `${head}\n${body}`,
+              },
+            ],
             isError: false,
           };
         }

@@ -1,6 +1,7 @@
 import { createErrorResponse } from '@/common/tool-handler';
 import { ERROR_MESSAGES } from '@/common/constants';
 import * as browserTools from './browser';
+import { shouldSettle, waitForSettle } from './settle';
 
 const tools = { ...browserTools } as any;
 const toolsMap = new Map(Object.values(tools).map((tool: any) => [tool.name, tool]));
@@ -23,7 +24,9 @@ export const handleCallTool = async (param: ToolCallParam) => {
   }
 
   try {
-    return await tool.execute(param.args);
+    const result = await tool.execute(param.args);
+    if (!result?.isError && shouldSettle(param.name, param.args)) await waitForSettle(param.args);
+    return result;
   } catch (error) {
     console.error(`Tool execution failed for ${param.name}:`, error);
     return createErrorResponse(

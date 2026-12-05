@@ -349,7 +349,7 @@ class NetworkCaptureStartTool extends BaseBrowserToolExecutor {
    */
   private setupListeners(): void {
     // Skip if listeners are already set up
-    if (this.listeners.onBeforeRequest) {
+    if ('onBeforeRequest' in this.listeners) {
       return;
     }
 
@@ -518,7 +518,7 @@ class NetworkCaptureStartTool extends BaseBrowserToolExecutor {
 
     console.log(`NetworkCaptureV2: No more active captures, removing all listeners.`);
 
-    if (this.listeners.onBeforeRequest) {
+    if ('onBeforeRequest' in this.listeners) {
       chrome.webRequest.onBeforeRequest.removeListener(this.listeners.onBeforeRequest);
     }
 

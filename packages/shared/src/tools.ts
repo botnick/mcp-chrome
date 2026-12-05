@@ -160,7 +160,7 @@ export const TOOL_SCHEMAS: Tool[] = [
   {
     name: TOOL_NAMES.BROWSER.READ_PAGE,
     description:
-      'Get an accessibility tree representation of visible elements on the page. Only returns elements that are visible in the viewport. Optionally filter for only interactive elements.\nTip: If the returned elements do not include the specific element you need, use the computer tool\'s screenshot (action="screenshot") to capture the element\'s on-screen coordinates, then operate by coordinates.',
+      'Get a compact accessibility tree (plain text, one element per line with [ref=...]) of elements visible in the viewport. Use filter="interactive" for buttons/links/inputs only, or find="text" to return only the lines matching that text (cheapest way to locate one element). If an element is missing, take a screenshot with chrome_computer and act by coordinates.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -168,6 +168,11 @@ export const TOOL_SCHEMAS: Tool[] = [
           type: 'string',
           description:
             'Filter elements: "interactive" for such as  buttons/links/inputs only (default: all visible elements)',
+        },
+        find: {
+          type: 'string',
+          description:
+            'Case-insensitive text to search for. Returns only matching element lines (max 50) instead of the whole tree.',
         },
         depth: {
           type: 'number',
@@ -447,11 +452,11 @@ export const TOOL_SCHEMAS: Tool[] = [
   {
     name: TOOL_NAMES.BROWSER.SCREENSHOT,
     description:
-      '[Prefer read_page over taking a screenshot and Prefer chrome_computer] Take a screenshot of the current page or a specific element. For new usage, use chrome_computer with action="screenshot". Use this tool if you need advanced options.',
+      'Take a screenshot and return it as an image (no download, no dialog). Default is the visible viewport, sized so its pixel coordinates can be used directly with chrome_computer. Prefer chrome_read_page when you only need text/structure. fullPage or selector captures are for reading only.',
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Name for the screenshot, if saving as PNG' },
+        name: { type: 'string', description: 'File name prefix when savePng is true' },
         selector: { type: 'string', description: 'CSS selector for element to screenshot' },
         tabId: {
           type: 'number',
@@ -470,17 +475,17 @@ export const TOOL_SCHEMAS: Tool[] = [
         height: { type: 'number', description: 'Height in pixels (default: 600)' },
         storeBase64: {
           type: 'boolean',
-          description:
-            'return screenshot in base64 format (default: false) if you want to see the page, recommend set this to be true',
+          description: 'Return the image in the response (default: true).',
         },
         fullPage: {
           type: 'boolean',
-          description: 'Store screenshot of the entire page (default: true)',
+          description:
+            'Capture the entire scrollable page instead of the viewport (default: false).',
         },
         savePng: {
           type: 'boolean',
           description:
-            'Save screenshot as PNG file (default: true)，if you want to see the page, recommend set this to be false, and set storeBase64 to be true',
+            'Also save a full-resolution PNG to ~/Downloads/chrome-mcp and return its path (default: false). Saved silently, no Save dialog.',
         },
       },
       required: [],

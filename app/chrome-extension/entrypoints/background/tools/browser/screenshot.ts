@@ -115,9 +115,9 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
     const {
       name = 'screenshot',
       selector,
-      storeBase64 = false,
+      storeBase64 = true,
       fullPage = false,
-      savePng = true,
+      savePng = false,
     } = args;
 
     console.log(`Starting screenshot with options:`, args);
@@ -141,7 +141,6 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
     let finalImageDataUrl: string | undefined;
     let finalImageWidthCss: number | undefined;
     let finalImageHeightCss: number | undefined;
-    const results: any = { base64: null, fileSaved: false };
     let originalScroll: { x: number; y: number } | null = null;
     let didPreparePage = false;
     let pageDetails: ScreenshotPageDetails | undefined;
@@ -256,91 +255,61 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
         throw new Error('Failed to capture image data');
       }
 
-      // 2. Process output
-      // Update screenshot context for coordinate scaling by tools like chrome_computer
-      try {
-        if (typeof finalImageWidthCss === 'number' && typeof finalImageHeightCss === 'number') {
-          let hostname = '';
-          try {
-            hostname = tab.url ? new URL(tab.url).hostname : '';
-          } catch {
-            // ignore
-          }
-          // Use pageDetails if available, otherwise fall back to final image dimensions
-          const viewportWidth = pageDetails?.viewportWidth ?? finalImageWidthCss;
-          const viewportHeight = pageDetails?.viewportHeight ?? finalImageHeightCss;
-          screenshotContextManager.setContext(tab.id!, {
-            screenshotWidth: finalImageWidthCss,
-            screenshotHeight: finalImageHeightCss,
-            viewportWidth,
-            viewportHeight,
-            devicePixelRatio: pageDetails?.devicePixelRatio,
-            hostname,
-          });
-        }
-      } catch (e) {
-        console.warn('Failed to set screenshot context:', e);
-      }
-      if (storeBase64 === true) {
-        // Compress image for base64 output to reduce size
-        const compressed = await compressImage(finalImageDataUrl, {
-          scale: 0.7, // Reduce dimensions by 30%
-          quality: 0.8, // 80% quality for good balance
-          format: 'image/jpeg', // JPEG for better compression
-        });
+      // 2. Output: always return the picture itself (no download prompt, nothing to click).
+      // Viewport captures are fitted inside 1280x1280 so the model sees them 1:1 — anything
+      // larger gets silently downsampled by the model, which breaks click coordinates on
+      // big/retina screens. Full-page/element captures only cap the width (they are for reading).
+      const isViewportShot = !fullPage && !selector;
+      const image = await compressImage(finalImageDataUrl, {
+        maxWidth: 1280,
+        maxHeight: isViewportShot ? 1280 : undefined,
+        quality: 0.8,
+        format: 'image/webp',
+      });
 
-        // Include base64 data in response (without prefix)
-        const base64Data = compressed.dataUrl.replace(/^data:image\/[^;]+;base64,/, '');
-        results.base64 = base64Data;
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({ base64Data, mimeType: compressed.mimeType }),
-            },
-          ],
-          isError: false,
+      // Coordinates given in image space are scaled back to viewport CSS pixels by
+      // chrome_computer, so record the REAL image size (not the viewport size).
+      const viewportWidth = pageDetails?.viewportWidth ?? finalImageWidthCss;
+      const viewportHeight = pageDetails?.viewportHeight ?? finalImageHeightCss;
+      if (isViewportShot && viewportWidth && viewportHeight) {
+        let hostname = '';
+        try {
+          hostname = tab.url ? new URL(tab.url).hostname : '';
+        } catch {
+          // ignore
+        }
+        screenshotContextManager.setContext(tab.id!, {
+          screenshotWidth: image.width,
+          screenshotHeight: image.height,
+          viewportWidth,
+          viewportHeight,
+          devicePixelRatio: pageDetails?.devicePixelRatio,
+          hostname,
+        });
+      } else {
+        screenshotContextManager.clear(tab.id!);
+      }
+
+      const payload: Record<string, unknown> = {
+        base64Data: image.dataUrl.replace(/^data:image\/[^;]+;base64,/, ''),
+        mimeType: image.mimeType,
+        image: `${image.width}x${image.height}`,
+        viewport:
+          viewportWidth && viewportHeight ? `${viewportWidth}x${viewportHeight}` : undefined,
+        coordinates: isViewportShot
+          ? 'use pixel coordinates of this image; they are mapped to the page automatically'
+          : 'not a viewport capture: do not click by coordinates from this image',
+      };
+      if (savePng === true) {
+        // The native server writes the file itself (no chrome.downloads => no Save dialog).
+        const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+        payload.saveFile = {
+          filename: `${name.replace(/[^a-z0-9_-]/gi, '_') || 'screenshot'}_${timestamp}.png`,
+          base64: finalImageDataUrl.replace(/^data:image\/[^;]+;base64,/, ''),
         };
       }
-
-      if (savePng === true) {
-        // Save PNG file to downloads
-        this.logInfo('Saving PNG...');
-        try {
-          // Generate filename
-          const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-          const filename = `${name.replace(/[^a-z0-9_-]/gi, '_') || 'screenshot'}_${timestamp}.png`;
-
-          // Use Chrome's download API to save the file
-          const downloadId = await chrome.downloads.download({
-            url: finalImageDataUrl,
-            filename: filename,
-            saveAs: false,
-          });
-
-          results.downloadId = downloadId;
-          results.filename = filename;
-          results.fileSaved = true;
-
-          // Try to get the full file path
-          try {
-            // Wait a moment to ensure download info is updated
-            await new Promise((resolve) => setTimeout(resolve, 100));
-
-            // Search for download item to get full path
-            const [downloadItem] = await chrome.downloads.search({ id: downloadId });
-            if (downloadItem && downloadItem.filename) {
-              // Add full path to response
-              results.fullPath = downloadItem.filename;
-            }
-          } catch (pathError) {
-            console.warn('Could not get full file path:', pathError);
-          }
-        } catch (error) {
-          console.error('Error saving PNG file:', error);
-          results.saveError = String(error instanceof Error ? error.message : error);
-        }
-      }
+      if (storeBase64 === false && savePng === true) delete payload.base64Data;
+      return { content: [{ type: 'text', text: JSON.stringify(payload) }], isError: false };
     } catch (error) {
       console.error('Error during screenshot execution:', error);
       return createErrorResponse(
@@ -364,25 +333,6 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
         }
       }
     }
-
-    this.logInfo('Screenshot completed!');
-
-    return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify({
-            success: true,
-            message: `Screenshot [${name}] captured successfully`,
-            tabId: tab.id,
-            url: tab.url,
-            name: name,
-            ...results,
-          }),
-        },
-      ],
-      isError: false,
-    };
   }
 
   /**

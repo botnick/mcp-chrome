@@ -1,18 +1,12 @@
 import { defineConfig } from 'wxt';
-import tailwindcss from '@tailwindcss/vite';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
 import { config } from 'dotenv';
 import { resolve } from 'path';
-import Icons from 'unplugin-icons/vite';
-import Components from 'unplugin-vue-components/vite';
-import IconsResolver from 'unplugin-icons/resolver';
 
 config({ path: resolve(process.cwd(), '.env') });
 config({ path: resolve(process.cwd(), '.env.local') });
 
 const CHROME_EXTENSION_KEY = process.env.CHROME_EXTENSION_KEY;
-// Detect dev mode early for manifest-level switches
-const IS_DEV = process.env.NODE_ENV !== 'production' && process.env.MODE !== 'production';
 
 // See https://wxt.dev/api/config.html
 export default defineConfig({
@@ -66,31 +60,9 @@ export default defineConfig({
         matches: ['<all_urls>'],
       },
     ],
-    // Note: The following security policies block dev server resource loading,
-    // so they are only enabled in production; dev mode uses WXT default policies.
-    ...(IS_DEV
-      ? {}
-      : {
-          cross_origin_embedder_policy: { value: 'require-corp' as const },
-          cross_origin_opener_policy: { value: 'same-origin' as const },
-          content_security_policy: {
-            // Allow inline styles injected by Vite (compiled CSS) and data images used in UI thumbnails
-            extension_pages:
-              "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;",
-          },
-        }),
   },
   vite: (env) => ({
     plugins: [
-      // TailwindCSS v4 Vite plugin – no PostCSS config required
-      tailwindcss(),
-      // Auto-register SVG icons as Vue components; all icons are bundled locally
-      Components({
-        dts: false,
-        dirs: ['components/glass'],
-        resolvers: [IconsResolver({ prefix: 'i', enabledCollections: ['lucide', 'mdi', 'ri'] })],
-      }) as any,
-      Icons({ compiler: 'vue3', autoInstall: false }) as any,
       // Ensure static assets are available as early as possible to avoid race conditions in dev
       // Copy workers/_locales/inject-scripts into the build output before other steps
       viteStaticCopy({
@@ -114,15 +86,14 @@ export default defineConfig({
       }) as any,
     ],
     build: {
-      // Build output must be compatible with ES6
-      target: 'es2015',
+      target: 'chrome120',
       // Generate sourcemaps in non-production environments
       sourcemap: env.mode !== 'production',
       // Disable gzip compressed size reporting as compressing large files can be slow
       reportCompressedSize: false,
       // Trigger warning when chunk size exceeds 1500KB
       chunkSizeWarningLimit: 1500,
-      minify: false,
+      minify: true,
     },
   }),
 });
