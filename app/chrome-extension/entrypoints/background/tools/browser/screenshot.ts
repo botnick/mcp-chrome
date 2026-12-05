@@ -123,6 +123,48 @@ const SCREENSHOT_CONSTANTS = {
   readonly SCRIPT_INIT_DELAY: number;
 };
 
+// Chrome allows only MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND (2) captureVisibleTab calls per second for
+// the whole browser, so several sessions shooting at once would fail with a quota error. All
+// captures go through one queue that spaces them out (and retries once on the quota error).
+const CAPTURE_RATE_PER_SEC: number =
+  (chrome.tabs as any)?.MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND > 0
+    ? (chrome.tabs as any).MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND
+    : 2;
+const CAPTURE_SPACING_MS = Math.ceil(1000 / CAPTURE_RATE_PER_SEC) + 60;
+let captureQueue: Promise<unknown> = Promise.resolve();
+let lastCaptureAt = 0;
+const CAPTURE_TIMEOUT_MS = 8000;
+
+function captureVisibleTabPaced(windowId: number): Promise<string> {
+  const run = captureQueue
+    .catch(() => undefined)
+    .then(async () => {
+      for (let attempt = 0; ; attempt++) {
+        const wait = lastCaptureAt + CAPTURE_SPACING_MS - Date.now();
+        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+        lastCaptureAt = Date.now();
+        try {
+          // A capture that never returns (window not rendering) must not block the queue.
+          return await new Promise<string>((resolve, reject) => {
+            const timer = setTimeout(
+              () => reject(new Error(`captureVisibleTab timed out after ${CAPTURE_TIMEOUT_MS}ms`)),
+              CAPTURE_TIMEOUT_MS,
+            );
+            chrome.tabs.captureVisibleTab(windowId, { format: 'png' }).then(
+              (v) => (clearTimeout(timer), resolve(v)),
+              (e) => (clearTimeout(timer), reject(e)),
+            );
+          });
+        } catch (e) {
+          if (attempt < 2 && /MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/.test(String(e))) continue;
+          throw e;
+        }
+      }
+    });
+  captureQueue = run;
+  return run;
+}
+
 // Adjust CAPTURE_STITCH_DELAY_MS to respect Chrome's capture rate if available in runtime
 // Some TS typings don't expose MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND; use a safe cast with a sane fallback.
 const __MAX_CAP_RATE: number | undefined = (chrome.tabs as any)
@@ -465,9 +507,13 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
     const tabId = tab.id!;
     const fresh = await this.getTabOrThrow(tabId);
     if (fresh.active) {
-      const dataUrl = await chrome.tabs.captureVisibleTab(fresh.windowId, { format: 'png' });
-      if (!dataUrl) throw new Error(`captureVisibleTab returned empty data for tab ${tabId}`);
-      return dataUrl;
+      try {
+        const dataUrl = await captureVisibleTabPaced(fresh.windowId);
+        if (dataUrl) return dataUrl;
+      } catch (e) {
+        // Window not rendering for captureVisibleTab: fall back to CDP below.
+        console.warn(`captureVisibleTab failed for tab ${tabId}, trying CDP:`, e);
+      }
     }
     return await withTimeout(
       cdpSessionManager.withSession(tabId, 'screenshot', async () => {

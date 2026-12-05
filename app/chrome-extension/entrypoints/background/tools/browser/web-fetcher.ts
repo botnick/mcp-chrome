@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { getAgentTab, isAgentGroupTab, openAgentTab, sessionOf } from '../agent-workspace';
+import { agentOwnedTabs, openAgentTab, sessionOf } from '../agent-workspace';
 import { TOOL_NAMES } from '@/common/tools';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 
@@ -52,15 +52,15 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
         // Only the agent's own tabs are reused (the caller's own tab for a session, any "MCP"
         // group tab otherwise): a tab the user is working in is never picked up by URL.
         const sid = sessionOf(args);
-        const own = sid ? await getAgentTab(sid) : null;
-        const matchingTabs: chrome.tabs.Tab[] = [];
-        for (const t of allTabs) {
-          // Normalize URLs for comparison (remove trailing slashes)
-          const tabUrl = t.url?.endsWith('/') ? t.url.slice(0, -1) : t.url;
-          const targetUrl = url.endsWith('/') ? url.slice(0, -1) : url;
-          if (tabUrl !== targetUrl) continue;
-          if (sid ? t.id === own?.id : await isAgentGroupTab(t)) matchingTabs.push(t);
-        }
+        const matchingTabs = await agentOwnedTabs(
+          allTabs.filter((t) => {
+            // Normalize URLs for comparison (remove trailing slashes)
+            const tabUrl = t.url?.endsWith('/') ? t.url.slice(0, -1) : t.url;
+            const targetUrl = url.endsWith('/') ? url.slice(0, -1) : url;
+            return tabUrl === targetUrl;
+          }),
+          sid,
+        );
 
         if (matchingTabs.length > 0) {
           // Use existing tab

@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { getAgentTab, isAgentGroupTab, openAgentTab, sessionOf } from '../agent-workspace';
+import { agentOwnedTabs, openAgentTab, sessionOf } from '../agent-workspace';
 import { TOOL_NAMES } from '@/common/tools';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 import {
@@ -347,11 +347,7 @@ class ConsoleTool extends BaseBrowserToolExecutor {
     // Check if URL is already open
     // Reuse only the agent's own tab (the caller's own for a session, any "MCP" group tab
     // otherwise), never a tab the user is working in.
-    const own = sessionId ? await getAgentTab(sessionId) : null;
-    const existingTabs: chrome.tabs.Tab[] = [];
-    for (const t of await chrome.tabs.query({ url })) {
-      if (sessionId ? t.id === own?.id : await isAgentGroupTab(t)) existingTabs.push(t);
-    }
+    const existingTabs = await agentOwnedTabs(await chrome.tabs.query({ url }), sessionId);
 
     if (existingTabs.length > 0 && existingTabs[0]?.id) {
       const tab = existingTabs[0];

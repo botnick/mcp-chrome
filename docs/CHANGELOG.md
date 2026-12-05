@@ -8,20 +8,28 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ### Changed
 
-- One agent window per MCP session (replaces the one-tab-per-session design above). The server
-  sends the session id with every tool call; a session's first `chrome_navigate` opens an unfocused
-  normal window with the page in its "MCP" tab group, and later navigations and tabs opened by
-  tools stay in that window. A call without `tabId` acts only on the caller's own tab (error that
-  says to call `chrome_navigate` first otherwise); an explicit `tabId` still works for any tab.
+- MCP sessions get windows of their own. The server sends the session id with every tool call;
+  a session's first `chrome_navigate` opens an unfocused normal window with the page in its "MCP"
+  tab group. A call without `tabId` acts on the session's current tab only (a session with none
+  gets an error saying to call `chrome_navigate` first). `chrome_navigate` with `newWindow`,
+  `width` or `height` opens another window of the same session at that size (unfocused unless
+  `background:false`) and never reuses a tab; a session may own several windows and tabs, and
+  works in any of them by `tabId`. An explicit `tabId` works for any tab and becomes the
+  session's current tab. When the current tab closes (`chrome_close_tabs` with no arguments, or
+  by hand) the current tab falls back to the latest tab the session opened that is still open.
   `chrome_switch_tab` refuses a tab in another session's window. A minimized session window is
-  restored (unfocused) before a call, so capture keeps working.
-- `chrome_close_tabs` (every form) refuses to close the last normal window, since that quits
-  Chrome and disconnects every agent. With tab ids or a url it only closes tabs in an "MCP" group
-  (including those left by sessions that have gone); the user's own tabs are refused.
-- `chrome_get_web_content`, `chrome_console` and network capture with a `url` reuse only the
-  agent's own tab, never one the user has open; otherwise they open it in the session's window.
+  restored (unfocused) before a call, and the requested window size is applied after creation.
+- `chrome_close_tabs` never closes the last normal window (that quits Chrome and disconnects every
+  agent): every form refuses. With `tabIds` any tab may be closed (as upstream). With `url` a
+  session closes only its own tabs; without a session the match is as before. With no arguments it
+  closes the session's current tab.
+- `chrome_get_web_content`, `chrome_console` and network capture with a `url` reuse a tab the
+  session itself has open at that URL (so polling does not open a tab each time), else open it in
+  the session's window; a tab the user has open is never reused.
 - `chrome_network_capture`: one capture per tab instead of one per browser; `stop` ends only the
   caller's capture and says when another session's capture is running.
+- `chrome_screenshot`: captures of the visible tab are queued so that several sessions shooting at
+  once stay within Chrome's capture quota, and a capture that never returns falls back to CDP.
 
 ## [0.2.0] - 2026-12-06
 

@@ -39,8 +39,10 @@ export const MAX_SESSIONS = 256;
 
 interface SessionEntry {
   tabId?: number;
-  /** The window this session opened for itself (see openSessionTab). */
-  windowId?: number;
+  /** The windows this session opened for itself (see openSessionTab); a session may own several. */
+  windowIds?: number[];
+  /** Tabs the session opened itself, oldest first: where "its tab" falls back to when it closes. */
+  recent?: number[];
   used: number;
 }
 
@@ -157,13 +159,25 @@ async function getSessionTab(sessionId: string): Promise<chrome.tabs.Tab | null>
   if (!entry) return null;
   const tab = await getTab(entry.tabId);
   if (tab) return tab;
-  if (entry.tabId !== undefined) {
+  // The current tab is gone: fall back to the latest tab the session opened that is still open.
+  let fallback: chrome.tabs.Tab | null = null;
+  const alive: number[] = [];
+  for (const id of entry.recent ?? []) {
+    const t = await getTab(id);
+    if (t) {
+      alive.push(id);
+      fallback = t;
+    }
+  }
+  if (entry.tabId !== undefined || alive.length !== (entry.recent ?? []).length) {
     await mutate((st) => {
       const e = st.sessions?.[sessionId];
-      if (e && e.tabId === entry.tabId) e.tabId = undefined;
+      if (!e) return;
+      e.recent = alive;
+      if (e.tabId === entry.tabId) e.tabId = fallback?.id;
     });
   }
-  return null;
+  return fallback;
 }
 
 /**
@@ -308,11 +322,15 @@ async function getWindow(windowId: number | undefined): Promise<chrome.windows.W
  * its active tab (the tab it works in is always the one that renders). If the session's
  * window was closed, a new one is opened.
  */
-export function openSessionTab(url: string, sessionId: string): Promise<chrome.tabs.Tab> {
+export function openSessionTab(
+  url: string,
+  sessionId: string,
+  opts: SessionWindowOptions = {},
+): Promise<chrome.tabs.Tab> {
   // One at a time per session, so two calls of the same session cannot open two windows.
   const run = (sessionLocks.get(sessionId) ?? Promise.resolve())
     .catch(() => undefined)
-    .then(() => openSessionTabNow(url, sessionId));
+    .then(() => openSessionTabNow(url, sessionId, opts));
   sessionLocks.set(sessionId, run);
   const release = () => {
     if (sessionLocks.get(sessionId) === run) sessionLocks.delete(sessionId);
@@ -323,18 +341,54 @@ export function openSessionTab(url: string, sessionId: string): Promise<chrome.t
 
 const sessionLocks = new Map<string, Promise<unknown>>();
 
-async function openSessionTabNow(url: string, sessionId: string): Promise<chrome.tabs.Tab> {
+export interface SessionWindowOptions {
+  /** Open a new window of the session even if it already has one. */
+  newWindow?: boolean;
+  width?: number;
+  height?: number;
+  /** Focus the new window (default: not focused). */
+  focused?: boolean;
+}
+
+async function openSessionTabNow(
+  url: string,
+  sessionId: string,
+  opts: SessionWindowOptions = {},
+): Promise<chrome.tabs.Tab> {
   const state = await loadState();
-  const own = await getWindow(state.sessions?.[sessionId]?.windowId);
+  // The most recent window of the session that still exists.
+  let own: chrome.windows.Window | null = null;
+  for (const id of [...(state.sessions?.[sessionId]?.windowIds ?? [])].reverse()) {
+    own = await getWindow(id);
+    if (own) break;
+  }
   let tab: chrome.tabs.Tab | undefined;
   let windowId: number | undefined;
-  if (own?.id !== undefined && own.state !== 'minimized') {
+  const wantNew =
+    opts.newWindow === true || typeof opts.width === 'number' || typeof opts.height === 'number';
+  if (!wantNew && own?.id !== undefined && own.state !== 'minimized') {
     windowId = own.id;
     tab = await chrome.tabs.create({ url, windowId, active: true });
   } else {
-    const win = await chrome.windows.create({ url, focused: false, type: 'normal' });
+    const win = await chrome.windows.create({
+      url,
+      focused: opts.focused === true,
+      type: 'normal',
+      ...(typeof opts.width === 'number' ? { width: opts.width } : {}),
+      ...(typeof opts.height === 'number' ? { height: opts.height } : {}),
+    });
     windowId = win?.id;
     tab = win?.tabs?.[0];
+    // Some window managers ignore the size at creation: ask again, so a requested size is honoured.
+    if (
+      win?.id !== undefined &&
+      (typeof opts.width === 'number' || typeof opts.height === 'number')
+    ) {
+      const upd: chrome.windows.UpdateInfo = {};
+      if (typeof opts.width === 'number' && win.width !== opts.width) upd.width = opts.width;
+      if (typeof opts.height === 'number' && win.height !== opts.height) upd.height = opts.height;
+      if (Object.keys(upd).length) await chrome.windows.update(win.id, upd).catch(() => undefined);
+    }
   }
   if (!tab || typeof tab.id !== 'number')
     throw new Error('Failed to open a window for the session');
@@ -343,7 +397,10 @@ async function openSessionTabNow(url: string, sessionId: string): Promise<chrome
   await mutate((st) => {
     const entry = touchSession(st, sessionId);
     entry.tabId = tabId;
-    entry.windowId = windowId;
+    entry.recent = [...(entry.recent ?? []), tabId].slice(-64);
+    if (windowId !== undefined && !(entry.windowIds ?? []).includes(windowId)) {
+      entry.windowIds = [...(entry.windowIds ?? []), windowId].slice(-32);
+    }
   });
   return (await getTab(tabId)) || tab;
 }
@@ -352,21 +409,41 @@ async function openSessionTabNow(url: string, sessionId: string): Promise<chrome
 export async function windowOwner(windowId: number | undefined): Promise<string | undefined> {
   if (typeof windowId !== 'number') return undefined;
   const sessions = (await loadState()).sessions ?? {};
-  return Object.keys(sessions).find((id) => sessions[id].windowId === windowId);
+  return Object.keys(sessions).find((id) => (sessions[id].windowIds ?? []).includes(windowId));
+}
+
+/** Every tab that belongs to the session: those it opened (still open) and the MCP-group tabs of its windows. */
+export async function sessionOwnedTabs(sessionId: string): Promise<chrome.tabs.Tab[]> {
+  const entry = (await loadState()).sessions?.[sessionId];
+  const out = new Map<number, chrome.tabs.Tab>();
+  for (const id of entry?.recent ?? []) {
+    const t = await getTab(id);
+    if (t?.id !== undefined) out.set(t.id, t);
+  }
+  for (const w of entry?.windowIds ?? []) {
+    try {
+      for (const t of await chrome.tabs.query({ windowId: w })) {
+        if (t.id !== undefined && (await isAgentGroupTab(t))) out.set(t.id, t);
+      }
+    } catch {
+      // window gone
+    }
+  }
+  return Array.from(out.values());
 }
 
 /**
- * Of tabs found by URL, only the agent's own: the session's current tab for a session, any tab
+ * Of tabs found by URL, only the agent's own: the session's own tabs for a session, any tab
  * in an "MCP" group otherwise. A tab the user is working in is never reused by URL.
  */
 export async function agentOwnedTabs(
   tabs: chrome.tabs.Tab[],
   sessionId?: string,
 ): Promise<chrome.tabs.Tab[]> {
-  const own = sessionId ? await getAgentTab(sessionId) : null;
+  const own = sessionId ? new Set((await sessionOwnedTabs(sessionId)).map((t) => t.id)) : null;
   const out: chrome.tabs.Tab[] = [];
   for (const t of tabs) {
-    if (sessionId ? t.id === own?.id : await isAgentGroupTab(t)) out.push(t);
+    if (own ? own.has(t.id) : await isAgentGroupTab(t)) out.push(t);
   }
   return out;
 }

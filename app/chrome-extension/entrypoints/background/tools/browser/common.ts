@@ -5,6 +5,7 @@ import { captureFrameOnAction, isAutoCaptureActive } from './gif-recorder';
 import { buildUrlPatterns, normalizeNavigateUrl } from '../tool-guards';
 import {
   getAgentTab,
+  agentOwnedTabs,
   isAgentGroupTab,
   openAgentTab,
   openSessionTab,
@@ -271,6 +272,8 @@ class NavigateTool extends BaseBrowserToolExecutor {
       const ownCandidates: chrome.tabs.Tab[] = [];
       for (const t of candidateTabs) {
         // A session only reuses its own tab: another session's tab (also in the MCP group) is not ours.
+        // newWindow/size from a session always opens a new window, never reuses a tab.
+        if (sid && (newWindow || typeof width === 'number' || typeof height === 'number')) continue;
         if (t.id === agentTab?.id || (!sid && (await isAgentGroupTab(t)))) ownCandidates.push(t);
       }
       const existingTab = explicitTab || pickBestMatch(url, ownCandidates);
@@ -313,13 +316,22 @@ class NavigateTool extends BaseBrowserToolExecutor {
         };
       }
 
-      // A session works in its own window: navigate its own tab (when it is one of the agent's,
-      // i.e. in an MCP group), else open a tab in the window of the session (opened unfocused the
-      // first time). newWindow/width/height/windowId are not used here: one window per session.
+      // A session works in windows of its own: with newWindow/width/height it opens another
+      // window (unfocused unless background:false) at the size asked; otherwise it navigates its
+      // current tab (when it is one of the agent's, i.e. in an MCP group), else opens a tab in its
+      // latest window (the first call opens that window, unfocused). windowId is not used.
       if (sid) {
         let target: chrome.tabs.Tab;
         let message: string;
-        if (agentTab?.id !== undefined && (await isAgentGroupTab(agentTab))) {
+        if (newWindow || typeof width === 'number' || typeof height === 'number') {
+          target = await openSessionTab(url, sid, {
+            newWindow: true,
+            width: typeof width === 'number' ? width : DEFAULT_WINDOW_WIDTH,
+            height: typeof height === 'number' ? height : DEFAULT_WINDOW_HEIGHT,
+            focused: background === false,
+          });
+          message = 'Opened URL in a new window of the session (MCP group)';
+        } else if (agentTab?.id !== undefined && (await isAgentGroupTab(agentTab))) {
           await chrome.tabs.update(agentTab.id, { url });
           target = await chrome.tabs.get(agentTab.id);
           message = "Navigated the session's tab (MCP group)";
@@ -530,9 +542,6 @@ class NavigateTool extends BaseBrowserToolExecutor {
 }
 export const navigateTool = new NavigateTool();
 
-const NOT_AGENT_TAB_MESSAGE =
-  'Refused: only tabs in an "MCP" tab group (opened by an agent) can be closed with chrome_close_tabs; ' +
-  "the other tab ids are the user's own tabs.";
 const LAST_WINDOW_MESSAGE =
   'Refused: closing these tabs would leave no normal browser window, which closes Chrome and ' +
   'disconnects every agent. Keep at least one other tab open.';
@@ -543,19 +552,6 @@ async function wouldCloseEveryWindow(tabIds: number[]): Promise<boolean> {
   const windows = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] });
   if (windows.length === 0) return false;
   return !windows.some((w) => (w.tabs ?? []).some((t) => t.id !== undefined && !closing.has(t.id)));
-}
-
-/** Keep the tabs that sit in an "MCP" group; the rest are refused. */
-async function splitAgentTabs(
-  tabs: chrome.tabs.Tab[],
-): Promise<{ agent: number[]; others: number[] }> {
-  const agent: number[] = [];
-  const others: number[] = [];
-  for (const t of tabs) {
-    if (typeof t.id !== 'number') continue;
-    ((await isAgentGroupTab(t)) ? agent : others).push(t.id);
-  }
-  return { agent, others };
 }
 
 interface CloseTabsToolParams {
@@ -624,11 +620,19 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
         }
 
         console.log(`Found ${tabs.length} tabs with URL pattern: ${urlPattern}`);
-        const { agent: tabIdsToClose, others } = await splitAgentTabs(tabs);
+        // A session closes only its own tabs (never the user's, never another session's);
+        // without a session the match is as loose as upstream.
+        const mine = sid ? await agentOwnedTabs(tabs, sid) : tabs;
+        const tabIdsToClose = mine
+          .map((t) => t.id)
+          .filter((id): id is number => typeof id === 'number');
+        const others = tabs.length - tabIdsToClose.length;
 
         if (tabIdsToClose.length === 0) {
           return createErrorResponse(
-            others.length > 0 ? NOT_AGENT_TAB_MESSAGE : 'Found tabs but could not get their IDs',
+            others > 0
+              ? "Refused: the tabs matching this url are not this session's own (the user's or another session's)."
+              : 'Found tabs but could not get their IDs',
           );
         }
         if (await wouldCloseEveryWindow(tabIdsToClose)) {
@@ -646,9 +650,7 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
                 message: `Closed ${tabIdsToClose.length} tabs with URL: ${url}`,
                 closedCount: tabIdsToClose.length,
                 closedTabIds: tabIdsToClose,
-                ...(others.length
-                  ? { refusedTabIds: others, refusedReason: NOT_AGENT_TAB_MESSAGE }
-                  : {}),
+                ...(others > 0 ? { notOwnedSkipped: others } : {}),
               }),
             },
           ],
@@ -672,11 +674,12 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
           }),
         );
 
-        const found = existingTabs.filter((tab): tab is chrome.tabs.Tab => tab !== null);
-        const { agent: validTabIds, others } = await splitAgentTabs(found);
-        if (validTabIds.length === 0 && others.length > 0) {
-          return createErrorResponse(NOT_AGENT_TAB_MESSAGE);
-        }
+        // Explicit tab ids are an explicit intent: any tab may be closed (as upstream), subject only
+        // to the last-window guard below.
+        const validTabIds = existingTabs
+          .filter((tab): tab is chrome.tabs.Tab => tab !== null)
+          .map((tab) => tab.id)
+          .filter((id): id is number => typeof id === 'number');
 
         if (validTabIds.length === 0) {
           return {
@@ -709,12 +712,7 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
                 message: `Closed ${validTabIds.length} tabs`,
                 closedCount: validTabIds.length,
                 closedTabIds: validTabIds,
-                invalidTabIds: tabIds.filter(
-                  (id) => !validTabIds.includes(id) && !others.includes(id),
-                ),
-                ...(others.length
-                  ? { refusedTabIds: others, refusedReason: NOT_AGENT_TAB_MESSAGE }
-                  : {}),
+                invalidTabIds: tabIds.filter((id) => !validTabIds.includes(id)),
               }),
             },
           ],
