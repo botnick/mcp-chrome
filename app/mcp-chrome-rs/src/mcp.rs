@@ -20,7 +20,7 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 5] = [
     "2024-10-07",
 ];
 
-/// JSON array generated at build time from packages/shared/src/tools.ts (see build.rs).
+/// JSON array generated at build time from app/chrome-extension/common/tools.ts (see build.rs).
 pub const TOOLS_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/tools.json"));
 pub const TOOLS_HASH: &str = env!("MCP_CHROME_TOOLS_HASH");
 pub const TOOLS_COUNT: &str = env!("MCP_CHROME_TOOLS_COUNT");

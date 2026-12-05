@@ -132,15 +132,3 @@ export function isKeepaliveActive(): boolean {
     return false;
   }
 }
-
-/**
- * Get the current keepalive reference count.
- * Useful for debugging.
- */
-export function getKeepaliveRefCount(): number {
-  try {
-    return getController().getRefCount();
-  } catch {
-    return 0;
-  }
-}

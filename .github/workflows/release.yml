@@ -28,14 +28,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: app/chrome-extension/package.json
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
-      - run: pnpm install --frozen-lockfile --ignore-scripts
-      - run: pnpm --filter chrome-mcp-shared build
-      - run: pnpm --filter chrome-mcp-server exec wxt prepare
-      - run: pnpm --filter chrome-mcp-server exec wxt zip
+          cache-dependency-path: app/chrome-extension/pnpm-lock.yaml
+      - name: Build zip
+        working-directory: app/chrome-extension
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm exec wxt prepare
+          pnpm exec wxt zip
       - name: Rename zip
         run: |
           mkdir -p dist
@@ -84,7 +89,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
 
       # build.rs runs `node` (>= 22.18, built-in TS type stripping) to read TOOL_SCHEMAS
-      # from packages/shared/src/tools.ts; its only import is type-only, so no pnpm install.
+      # from app/chrome-extension/common/tools.ts; its only import is type-only, so no pnpm install.
       - uses: actions/setup-node@v7
         with:
           node-version: 22

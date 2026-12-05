@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 import { TIMEOUTS, ERROR_MESSAGES } from '@/common/constants';
 
@@ -30,7 +30,7 @@ interface ClickToolParams {
  * Tool for clicking elements on web pages
  */
 class ClickTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.CLICK;
+  readonly name = TOOL_NAMES.BROWSER.CLICK;
 
   /**
    * Execute click operation
@@ -169,7 +169,7 @@ interface FillToolParams {
  * Tool for filling form elements on web pages
  */
 class FillTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.FILL;
+  readonly name = TOOL_NAMES.BROWSER.FILL;
 
   /**
    * Execute fill operation

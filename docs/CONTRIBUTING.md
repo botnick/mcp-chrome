@@ -2,14 +2,20 @@
 
 ## Setup
 
-Node.js >= 22.18, pnpm (the version is pinned in `package.json` → `packageManager`; `corepack enable`
-picks it up), Rust stable (MSVC toolchain on Windows), a Chromium browser. macOS, Linux or Windows.
+Node.js >= 22.18, pnpm (the version is pinned in `app/chrome-extension/package.json` →
+`packageManager`; `corepack enable` picks it up), Rust stable (MSVC toolchain on Windows), a
+Chromium browser. macOS, Linux or Windows.
+
+The extension (`app/chrome-extension`) is a standalone pnpm project; the Rust crate
+(`app/mcp-chrome-rs`) is built with cargo. There is no package.json at the repo root.
 
 ```bash
+cd app/chrome-extension
 pnpm install
-pnpm build:shared
-pnpm dev:extension    # WXT dev build with reload, or: pnpm build:extension
-pnpm build:host       # cargo build --release of the Rust binary
+pnpm dev              # WXT dev build with reload, or: pnpm run build
+cd ../mcp-chrome-rs
+cargo build --release # the mcp-chrome binary
+cd ../..
 scripts/install.sh --skip-build   # install binary, manifest and service from your build
                                   # Windows: scripts\install.ps1 -SkipBuild
 ```
@@ -19,18 +25,19 @@ Load `app/chrome-extension/.output/chrome-mv3` as an unpacked extension (see the
 ## Before opening a PR
 
 ```bash
-pnpm lint
-pnpm typecheck
-pnpm test
-cargo fmt --check --manifest-path app/mcp-chrome-rs/Cargo.toml
-cargo clippy --manifest-path app/mcp-chrome-rs/Cargo.toml --all-targets -- -D warnings
-cargo test --manifest-path app/mcp-chrome-rs/Cargo.toml
+cd app/chrome-extension
+pnpm run lint
+pnpm run compile      # vue-tsc; also fails if a tool schema has no implementation
+pnpm run format       # Prettier (config in package.json → "prettier")
+cd ../mcp-chrome-rs
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
 ```
 
-These are the checks CI runs (Rust on Linux x86_64/arm64, macOS and Windows). CI also builds the
-extension and the binaries as artifacts and runs the installers on macOS and Windows.
-Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/) (enforced by
-commitlint via husky).
+CI is the gate: it runs these checks (Rust on Linux x86_64/arm64, macOS and Windows), builds the
+extension and the binaries as artifacts and runs the installers on macOS and Windows. There are no
+git hooks. Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## Releases
 

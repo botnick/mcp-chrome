@@ -15,7 +15,7 @@
 
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 import {
   DEFAULT_MAX_OUTPUT_BYTES,
@@ -401,7 +401,7 @@ async function executeViaScripting(
 // ============================================================================
 
 class JavaScriptTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.JAVASCRIPT;
+  readonly name = TOOL_NAMES.BROWSER.JAVASCRIPT;
 
   async execute(args: JavaScriptToolParams): Promise<ToolResult> {
     const startTime = performance.now();

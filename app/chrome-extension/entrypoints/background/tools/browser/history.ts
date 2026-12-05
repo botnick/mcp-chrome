@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import {
   parseISO,
   subDays,
@@ -43,7 +43,7 @@ interface HistoryResult {
 }
 
 class HistoryTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.HISTORY;
+  readonly name = TOOL_NAMES.BROWSER.HISTORY;
   private static readonly ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
   /**

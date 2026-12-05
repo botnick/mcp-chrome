@@ -1,8 +1,8 @@
 # Tools
 
 The 27 tools the server exposes. The source of truth is `TOOL_SCHEMAS` in
-[packages/shared/src/tools.ts](../packages/shared/src/tools.ts); MCP clients receive the full
-descriptions and JSON schemas through `tools/list`.
+[app/chrome-extension/common/tools.ts](../app/chrome-extension/common/tools.ts); MCP clients
+receive the full descriptions and JSON schemas through `tools/list`.
 
 | Tool                               | Summary                                                                                                                 |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |

@@ -9,13 +9,13 @@ import { createErrorResponse, type ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
 import { BACKGROUND_MESSAGE_TYPES, TOOL_MESSAGE_TYPES } from '@/common/message-types';
 import { ERROR_MESSAGES } from '@/common/constants';
-import {
-  TOOL_NAMES,
-  type ElementPickerRequest,
-  type ElementPickerResult,
-  type ElementPickerResultItem,
-  type PickedElement,
-} from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
+import type {
+  ElementPickerRequest,
+  ElementPickerResult,
+  ElementPickerResultItem,
+  PickedElement,
+} from '@/shared/element-picker/types';
 
 // ============================================================
 // Types
@@ -124,7 +124,7 @@ function listMissingRequestIds(
 // ============================================================
 
 class ElementPickerTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.REQUEST_ELEMENT_SELECTION;
+  readonly name = TOOL_NAMES.BROWSER.REQUEST_ELEMENT_SELECTION;
 
   /**
    * Inject picker scripts into all frames of the tab.

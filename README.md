@@ -130,10 +130,12 @@ Full list: [docs/TOOLS.md](docs/TOOLS.md).
 ## Development
 
 ```bash
+cd app/chrome-extension
 pnpm install
-pnpm build:shared && pnpm build:extension   # extension -> app/chrome-extension/.output/chrome-mv3
-pnpm build:host                             # Rust binary
-pnpm typecheck && pnpm lint && pnpm test
+pnpm run build                      # extension -> app/chrome-extension/.output/chrome-mv3
+pnpm run compile && pnpm run lint   # typecheck + lint
+cd ../mcp-chrome-rs
+cargo build --release && cargo test # Rust binary + tests
 ```
 
 CI (`.github/workflows/ci.yml`) runs these checks, plus `cargo fmt`, `clippy -D warnings`,

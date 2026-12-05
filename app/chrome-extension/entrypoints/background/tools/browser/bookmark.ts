@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { getMessage } from '@/utils/i18n';
 
 /**
@@ -253,7 +253,7 @@ async function findBookmarksByUrl(
  * Used to search bookmarks in Chrome browser
  */
 class BookmarkSearchTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.BOOKMARK_SEARCH;
+  readonly name = TOOL_NAMES.BROWSER.BOOKMARK_SEARCH;
 
   /**
    * Execute bookmark search
@@ -360,7 +360,7 @@ class BookmarkSearchTool extends BaseBrowserToolExecutor {
  * Used to add new bookmarks to Chrome browser
  */
 class BookmarkAddTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.BOOKMARK_ADD;
+  readonly name = TOOL_NAMES.BROWSER.BOOKMARK_ADD;
 
   /**
    * Execute add bookmark operation
@@ -498,7 +498,7 @@ class BookmarkAddTool extends BaseBrowserToolExecutor {
  * Used to delete bookmarks in Chrome browser
  */
 class BookmarkDeleteTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.BOOKMARK_DELETE;
+  readonly name = TOOL_NAMES.BROWSER.BOOKMARK_DELETE;
 
   /**
    * Execute delete bookmark operation

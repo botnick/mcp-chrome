@@ -503,18 +503,3 @@ export async function captureInitialFrame(
 ): Promise<{ success: boolean; error?: string }> {
   return captureFrameOnAction(tabId, undefined, true);
 }
-
-/**
- * Clear all auto-capture state (useful for cleanup).
- */
-export async function clearAllAutoCapture(): Promise<void> {
-  const tabIds = Array.from(tabStates.keys());
-  for (const tabId of tabIds) {
-    try {
-      await stopAutoCapture(tabId);
-    } catch {
-      // Ignore errors during cleanup
-      tabStates.delete(tabId);
-    }
-  }
-}

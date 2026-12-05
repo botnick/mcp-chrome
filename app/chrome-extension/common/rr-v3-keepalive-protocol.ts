@@ -21,6 +21,3 @@ export interface KeepaliveMessage {
 
 /** Default heartbeat interval (ms) - Offscreen sends ping at this interval */
 export const DEFAULT_KEEPALIVE_PING_INTERVAL_MS = 20_000;
-
-/** Max heartbeat interval (ms) - Chrome MV3 SW terminates after ~30s idle */
-export const MAX_KEEPALIVE_PING_INTERVAL_MS = 25_000;

@@ -1,7 +1,7 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
 import { openAgentTab } from '../agent-workspace';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 import {
   consoleBuffer,
@@ -171,7 +171,7 @@ function formatDebuggerConflictMessage(tabId: number, originalMessage: string): 
  * Tool for capturing console output from browser tabs
  */
 class ConsoleTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.CONSOLE;
+  readonly name = TOOL_NAMES.BROWSER.CONSOLE;
 
   async execute(args: ConsoleToolParams): Promise<ToolResult> {
     const {

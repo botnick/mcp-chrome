@@ -14,7 +14,7 @@ import {
   type QuickPanelShadowHostElements,
   type QuickPanelShadowHostManager,
 } from './shadow-host';
-import type { PickedElement } from 'chrome-mcp-shared';
+import type { PickedElement } from '@/shared/element-picker/types';
 
 // ============================================================
 // Types

@@ -255,24 +255,3 @@ export function initKeepalive(): void {
 
   console.log('[rr-keepalive] Keepalive initialized');
 }
-
-/**
- * Check whether keepalive is active.
- */
-export function isKeepaliveActive(): boolean {
-  return keepaliveDesired && pingTimer !== null && keepalivePort !== null;
-}
-
-/**
- * Get the active port count (for debugging).
- * @deprecated Use isKeepaliveActive() instead
- */
-export function getActivePortCount(): number {
-  return keepalivePort ? 1 : 0;
-}
-
-// Re-export for backwards compatibility
-export {
-  RR_V3_KEEPALIVE_PORT_NAME,
-  type KeepaliveMessage,
-} from '@/common/rr-v3-keepalive-protocol';

@@ -1,5 +1,3 @@
-import { TOOL_NAMES } from 'chrome-mcp-shared';
-
 type OwnerTag = string;
 
 interface TabSessionState {

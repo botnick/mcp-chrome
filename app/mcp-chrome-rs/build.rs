@@ -1,5 +1,5 @@
 //! Embeds the MCP tool schemas from their single source of truth,
-//! `packages/shared/src/tools.ts` (the extension imports the same file).
+//! `app/chrome-extension/common/tools.ts` (the extension imports the same file).
 //!
 //! Node evaluates the TypeScript directly (built-in type stripping, Node >= 22.18 / 23.6)
 //! and prints `JSON.stringify(TOOL_SCHEMAS)`. The result is validated and written to
@@ -25,7 +25,7 @@ process.stdout.write(JSON.stringify(m.TOOL_SCHEMAS));
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let tools_ts = manifest.join("../../packages/shared/src/tools.ts");
+    let tools_ts = manifest.join("../chrome-extension/common/tools.ts");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", tools_ts.display());
     println!("cargo:rerun-if-env-changed=MCP_CHROME_TOOLS_JSON");
@@ -88,7 +88,7 @@ fn generate(tools_ts: &Path) -> String {
         .unwrap_or_else(|e| {
             fail(&format!(
                 "could not run `{node}` ({e}). Node >= 22.18 is needed at build time to read \
-                 the tool schemas from packages/shared/src/tools.ts (or set MCP_CHROME_TOOLS_JSON)"
+                 the tool schemas from app/chrome-extension/common/tools.ts (or set MCP_CHROME_TOOLS_JSON)"
             ))
         });
     if !out.status.success() {

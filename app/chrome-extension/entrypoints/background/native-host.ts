@@ -1,5 +1,4 @@
-import { NativeMessageType } from 'chrome-mcp-shared';
-import { BACKGROUND_MESSAGE_TYPES } from '@/common/message-types';
+import { BACKGROUND_MESSAGE_TYPES, NativeMessageType } from '@/common/message-types';
 import { NATIVE_HOST, STORAGE_KEYS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '@/common/constants';
 import { handleCallTool } from './tools';
 import { acquireKeepalive } from './keepalive-manager';
@@ -7,7 +6,6 @@ import { acquireKeepalive } from './keepalive-manager';
 const LOG_PREFIX = '[NativeHost]';
 
 let nativePort: chrome.runtime.Port | null = null;
-export const HOST_NAME = NATIVE_HOST.NAME;
 
 // ==================== Reconnect Configuration ====================
 
@@ -375,7 +373,7 @@ export function connectNativeHost(port: number = NATIVE_HOST.DEFAULT_PORT): bool
   }
 
   try {
-    nativePort = chrome.runtime.connectNative(HOST_NAME);
+    nativePort = chrome.runtime.connectNative(NATIVE_HOST.NAME);
 
     nativePort.onMessage.addListener(async (message) => {
       if (message.type === NativeMessageType.PROCESS_DATA && message.requestId) {

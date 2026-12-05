@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 import {
   canvasToDataURL,
@@ -201,7 +201,7 @@ function assertValidPageDetails(details: unknown): ScreenshotPageDetails {
  * Tool for capturing screenshots of web pages
  */
 class ScreenshotTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.SCREENSHOT;
+  readonly name = TOOL_NAMES.BROWSER.SCREENSHOT;
 
   /**
    * Execute screenshot operation

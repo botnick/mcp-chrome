@@ -15,7 +15,7 @@
 
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 import {
   MessageTarget,
@@ -614,7 +614,7 @@ function normalizePositiveInt(value: unknown, fallback: number, max?: number): n
 // ============================================================================
 
 class GifRecorderTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.GIF_RECORDER;
+  readonly name = TOOL_NAMES.BROWSER.GIF_RECORDER;
 
   async execute(args: GifRecorderParams): Promise<ToolResult> {
     const action = args.action;

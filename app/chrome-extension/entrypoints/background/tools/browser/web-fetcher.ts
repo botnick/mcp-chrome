@@ -1,7 +1,7 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
 import { openAgentTab } from '../agent-workspace';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 
 interface WebFetcherToolParams {
@@ -15,7 +15,7 @@ interface WebFetcherToolParams {
 }
 
 class WebFetcherTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.WEB_FETCHER;
+  readonly name = TOOL_NAMES.BROWSER.WEB_FETCHER;
 
   /**
    * Execute web fetcher operation
@@ -169,72 +169,3 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
 }
 
 export const webFetcherTool = new WebFetcherTool();
-
-interface GetInteractiveElementsToolParams {
-  textQuery?: string; // Text to search for within interactive elements (fuzzy search)
-  selector?: string; // CSS selector to filter interactive elements
-  includeCoordinates?: boolean; // Include element coordinates in the response (default: true)
-  types?: string[]; // Types of interactive elements to include (default: all types)
-}
-
-class GetInteractiveElementsTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.GET_INTERACTIVE_ELEMENTS;
-
-  /**
-   * Execute get interactive elements operation
-   */
-  async execute(args: GetInteractiveElementsToolParams): Promise<ToolResult> {
-    const { textQuery, selector, includeCoordinates = true, types } = args;
-
-    console.log(`Starting get interactive elements with options:`, args);
-
-    try {
-      const tab = await this.resolveTab(args as any);
-      if (!tab.id) {
-        return createErrorResponse('Active tab has no ID');
-      }
-
-      // Ensure content script is injected
-      await this.injectContentScript(tab.id, ['inject-scripts/interactive-elements-helper.js']);
-
-      // Send message to content script
-      const result = await this.sendMessageToTab(tab.id, {
-        action: TOOL_MESSAGE_TYPES.GET_INTERACTIVE_ELEMENTS,
-        textQuery,
-        selector,
-        includeCoordinates,
-        types,
-      });
-
-      if (!result.success) {
-        return createErrorResponse(result.error || 'Failed to get interactive elements');
-      }
-
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({
-              success: true,
-              elements: result.elements,
-              count: result.elements.length,
-              query: {
-                textQuery,
-                selector,
-                types: types || 'all',
-              },
-            }),
-          },
-        ],
-        isError: false,
-      };
-    } catch (error) {
-      console.error('Error in get interactive elements operation:', error);
-      return createErrorResponse(
-        `Error getting interactive elements: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  }
-}
-
-export const getInteractiveElementsTool = new GetInteractiveElementsTool();

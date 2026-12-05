@@ -11,19 +11,9 @@ const CHROME_EXTENSION_KEY = process.env.CHROME_EXTENSION_KEY;
 // See https://wxt.dev/api/config.html
 export default defineConfig({
   modules: ['@wxt-dev/module-vue'],
-  runner: {
-    // Option 1: Disable auto-launch (recommended)
+  webExt: {
+    // Do not auto-launch a browser on `wxt` (dev); load .output/chrome-mv3 by hand.
     disabled: true,
-
-    // Option 2: To enable auto-launch with existing profile, uncomment below
-    // chromiumArgs: [
-    //   '--user-data-dir=' + homedir() + (process.platform === 'darwin'
-    //     ? '/Library/Application Support/Google/Chrome'
-    //     : process.platform === 'win32'
-    //     ? '/AppData/Local/Google/Chrome/User Data'
-    //     : '/.config/google-chrome'),
-    //   '--remote-debugging-port=9222',
-    // ],
   },
   manifest: {
     // Use environment variable for the key, fallback to undefined if not set

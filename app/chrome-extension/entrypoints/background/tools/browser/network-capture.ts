@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { networkCaptureStartTool, networkCaptureStopTool } from './network-capture-web-request';
 import { networkDebuggerStartTool, networkDebuggerStopTool } from './network-capture-debugger';
 
@@ -72,7 +72,7 @@ function isWebRequestCaptureActive(): boolean {
  * - needResponseBody=true: uses Debugger API (captures response body, may conflict with DevTools)
  */
 class NetworkCaptureTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.NETWORK_CAPTURE;
+  readonly name = TOOL_NAMES.BROWSER.NETWORK_CAPTURE;
 
   async execute(args: NetworkCaptureToolParams): Promise<ToolResult> {
     const action = args?.action;

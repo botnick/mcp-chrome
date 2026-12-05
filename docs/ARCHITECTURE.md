@@ -21,7 +21,9 @@ or named-pipe special case.
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `app/chrome-extension` | WXT + Vue 3 MV3 extension. `entrypoints/background/tools/` implements the tools; the popup only connects/disconnects; `element-picker.content.ts` backs `chrome_request_element_selection`; the offscreen document keeps the worker alive and encodes GIFs. |
 | `app/mcp-chrome-rs`    | The `mcp-chrome` binary. `serve` is the long-lived MCP server run as a background service. When the browser starts it with a `chrome-extension://…` argument it acts as the native-messaging host: a byte pipe between the browser's stdio and the server.  |
-| `packages/shared`      | Tool names and JSON schemas (`TOOL_SCHEMAS`) and message types shared by the extension and the server.                                                                                                                                                      |
+
+Tool names and JSON schemas (`TOOL_SCHEMAS`) live in `app/chrome-extension/common/tools.ts`. The
+extension imports them; the server embeds them at build time (`app/mcp-chrome-rs/build.rs`).
 
 ## Why a separate server process
 
@@ -39,7 +41,7 @@ restarts; when Chrome reconnects, the new host process attaches to the running s
 
 ## Adding a tool
 
-1. Add the name and schema in `packages/shared/src/tools.ts`.
-2. Implement it under `app/chrome-extension/entrypoints/background/tools/browser/` and register it
-   in `tools/index.ts`.
-3. Rebuild `packages/shared`, the extension and the server.
+1. Add the name and schema in `app/chrome-extension/common/tools.ts`.
+2. Implement it under `app/chrome-extension/entrypoints/background/tools/browser/` and export it
+   from `browser/index.ts`. The extension type check fails while a schema has no implementation.
+3. Rebuild the extension and the server.

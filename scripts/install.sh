@@ -295,14 +295,12 @@ fi
 if ((SKIP_BUILD)); then
   info "Skipping build (--skip-build)"
 else
-  cd "$ROOT"
-  info "Installing workspace dependencies"
+  cd "$ROOT/app/chrome-extension"
+  info "Installing extension dependencies"
   run pnpm install --ignore-scripts
-  info "Building packages/shared"
-  run pnpm --filter chrome-mcp-shared build
   info "Building extension"
-  run pnpm --filter chrome-mcp-server build
-  # build.rs runs node to embed TOOL_SCHEMAS from packages/shared/src/tools.ts.
+  run pnpm run build
+  # build.rs runs node to embed TOOL_SCHEMAS from app/chrome-extension/common/tools.ts.
   info "Building $RUST_BIN ($RUST_CRATE)"
   run cargo build --release --manifest-path "$ROOT/$RUST_CRATE/Cargo.toml"
 fi

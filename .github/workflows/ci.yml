@@ -24,37 +24,38 @@ defaults:
 
 jobs:
   node:
-    name: Node (shared, extension)
+    name: Node (extension)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app/chrome-extension
     steps:
       - uses: actions/checkout@v7
 
       - uses: pnpm/action-setup@v6 # version comes from "packageManager" in package.json
+        with:
+          package_json_file: app/chrome-extension/package.json
 
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
+          cache-dependency-path: app/chrome-extension/pnpm-lock.yaml
 
       - run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Lint
-        run: pnpm -r lint
-
-      - name: Build shared
-        run: pnpm --filter chrome-mcp-shared build
-
-      - name: Typecheck shared
-        run: pnpm --filter chrome-mcp-shared exec tsc --noEmit
+        run: pnpm run lint
 
       - name: Prepare extension (wxt prepare)
-        run: pnpm --filter chrome-mcp-server exec wxt prepare
+        run: pnpm exec wxt prepare
 
+      # Also fails if a tool in common/tools.ts has no implementation.
       - name: Typecheck extension
-        run: pnpm --filter chrome-mcp-server compile
+        run: pnpm run compile
 
       - name: Build extension
-        run: pnpm --filter chrome-mcp-server build
+        run: pnpm run build
 
       - name: Upload extension build
         uses: actions/upload-artifact@v7
@@ -83,7 +84,7 @@ jobs:
           workspaces: ${{ env.RUST_CRATE }}
 
       # build.rs runs `node` (>= 22.18, built-in TS type stripping) to read TOOL_SCHEMAS
-      # from packages/shared/src/tools.ts; its only import is type-only, so no pnpm install.
+      # from app/chrome-extension/common/tools.ts; its only import is type-only, so no pnpm install.
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -132,10 +133,13 @@ jobs:
         with:
           workspaces: ${{ env.RUST_CRATE }}
       - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: app/chrome-extension/package.json
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
+          cache-dependency-path: app/chrome-extension/pnpm-lock.yaml
 
       - name: Install (macOS)
         if: runner.os == 'macOS'

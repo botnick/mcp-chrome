@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 import { TIMEOUTS, ERROR_MESSAGES } from '@/common/constants';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
@@ -20,7 +20,7 @@ interface KeyboardToolParams {
  * Tool for simulating keyboard input on web pages
  */
 class KeyboardTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.KEYBOARD;
+  readonly name = TOOL_NAMES.BROWSER.KEYBOARD;
 
   /**
    * Execute keyboard operation

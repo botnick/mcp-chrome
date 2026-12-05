@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 import { ERROR_MESSAGES } from '@/common/constants';
 import { isTimeoutError } from '../tool-guards';
@@ -24,7 +24,7 @@ interface ReadPageParams {
 }
 
 class ReadPageTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.READ_PAGE;
+  readonly name = TOOL_NAMES.BROWSER.READ_PAGE;
 
   // Execute read page
   async execute(args: ReadPageParams): Promise<ToolResult> {
@@ -168,7 +168,7 @@ class ReadPageTool extends BaseBrowserToolExecutor {
         return createErrorResponse(resp?.error || 'Failed to generate accessibility tree');
       }
 
-      // Fallback path: try get_interactive_elements once
+      // Fallback path: try interactive-elements-helper.js once
       try {
         await this.injectContentScript(tab.id, ['inject-scripts/interactive-elements-helper.js']);
         const fallback = await this.sendMessageToTab(

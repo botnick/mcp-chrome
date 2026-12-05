@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { captureFrameOnAction, isAutoCaptureActive } from './gif-recorder';
 import { buildUrlPatterns, normalizeNavigateUrl } from '../tool-guards';
 import { getAgentTab, isAgentGroupTab, openAgentTab, setAgentTab } from '../agent-workspace';
@@ -62,7 +62,7 @@ interface NavigateToolParams {
  * Tool for navigating to URLs in browser tabs or windows
  */
 class NavigateTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.NAVIGATE;
+  readonly name = TOOL_NAMES.BROWSER.NAVIGATE;
 
   /**
    * Trigger GIF auto-capture after successful navigation
@@ -496,7 +496,7 @@ interface CloseTabsToolParams {
  * Tool for closing browser tabs
  */
 class CloseTabsTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.CLOSE_TABS;
+  readonly name = TOOL_NAMES.BROWSER.CLOSE_TABS;
 
   async execute(args: CloseTabsToolParams): Promise<ToolResult> {
     const { tabIds, url } = args;
@@ -678,7 +678,7 @@ interface SwitchTabToolParams {
  * Tool for switching the active tab
  */
 class SwitchTabTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.SWITCH_TAB;
+  readonly name = TOOL_NAMES.BROWSER.SWITCH_TAB;
 
   async execute(args: SwitchTabToolParams): Promise<ToolResult> {
     const { tabId, windowId } = args;

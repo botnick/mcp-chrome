@@ -146,12 +146,7 @@ const NO_DEADLINE_TOOLS = new Set([
   'chrome_gif_recorder', // stop/export renders frames, can take long
   'performance_start_trace', // may reload + wait
   'performance_stop_trace',
-  'performance_analyze_insight',
   'chrome_network_capture', // start/stop with its own maxCaptureTime/inactivity timers
-  'chrome_network_debugger_start',
-  'chrome_network_debugger_stop',
-  'chrome_network_capture_start',
-  'chrome_network_capture_stop',
   'chrome_handle_download', // own timeoutMs (up to 300s)
   'chrome_request_element_selection', // waits for the human, own timeoutMs
 ]);

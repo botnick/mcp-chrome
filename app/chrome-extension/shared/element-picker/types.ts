@@ -1,35 +1,4 @@
-export enum NativeMessageType {
-  START = 'start',
-  STARTED = 'started',
-  STOP = 'stop',
-  STOPPED = 'stopped',
-  PING = 'ping',
-  PONG = 'pong',
-  ERROR = 'error',
-  PROCESS_DATA = 'process_data',
-  PROCESS_DATA_RESPONSE = 'process_data_response',
-  CALL_TOOL = 'call_tool',
-  CALL_TOOL_RESPONSE = 'call_tool_response',
-  // Additional message types used in Chrome extension
-  SERVER_STARTED = 'server_started',
-  SERVER_STOPPED = 'server_stopped',
-  ERROR_FROM_NATIVE_HOST = 'error_from_native_host',
-  CONNECT_NATIVE = 'connectNative',
-  ENSURE_NATIVE = 'ensure_native',
-  PING_NATIVE = 'ping_native',
-  DISCONNECT_NATIVE = 'disconnect_native',
-}
-
-export interface NativeMessage<P = any, E = any> {
-  type?: NativeMessageType;
-  responseToRequestId?: string;
-  payload?: P;
-  error?: E;
-}
-
-// ============================================================
-// Element Picker Types (chrome_request_element_selection)
-// ============================================================
+// Element picker types (chrome_request_element_selection).
 
 /**
  * A single element selection request from the AI.

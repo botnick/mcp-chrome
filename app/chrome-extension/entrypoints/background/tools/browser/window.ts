@@ -1,9 +1,9 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 
 class WindowTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.GET_WINDOWS_AND_TABS;
+  readonly name = TOOL_NAMES.BROWSER.GET_WINDOWS_AND_TABS;
   async execute(): Promise<ToolResult> {
     try {
       const windows = await chrome.windows.getAll({ populate: true });

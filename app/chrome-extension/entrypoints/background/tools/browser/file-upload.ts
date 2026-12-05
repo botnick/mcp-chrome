@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 
 interface FileUploadToolParams {
@@ -19,7 +19,7 @@ interface FileUploadToolParams {
  * Similar to Playwright's setInputFiles implementation
  */
 class FileUploadTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.FILE_UPLOAD;
+  readonly name = TOOL_NAMES.BROWSER.FILE_UPLOAD;
   constructor() {
     super();
   }

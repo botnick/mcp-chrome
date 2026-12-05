@@ -212,15 +212,13 @@ function Main {
   if ($SkipBuild) {
     Write-Info 'Skipping build (-SkipBuild)'
   } else {
-    Push-Location $Root
+    Push-Location (Join-Path $Root 'app\chrome-extension')
     try {
-      Write-Info 'Installing workspace dependencies'
+      Write-Info 'Installing extension dependencies'
       Invoke-Native pnpm @('install', '--ignore-scripts')
-      Write-Info 'Building packages/shared'
-      Invoke-Native pnpm @('--filter', 'chrome-mcp-shared', 'build')
       Write-Info 'Building extension'
-      Invoke-Native pnpm @('--filter', 'chrome-mcp-server', 'build')
-      # build.rs runs node to embed TOOL_SCHEMAS from packages/shared/src/tools.ts.
+      Invoke-Native pnpm @('run', 'build')
+      # build.rs runs node to embed TOOL_SCHEMAS from app/chrome-extension/common/tools.ts.
       Write-Info "Building $RustBin ($RustCrate)"
       Invoke-Native cargo @('build', '--release', '--manifest-path', (Join-Path $Root "$RustCrate\Cargo.toml"))
     } finally {

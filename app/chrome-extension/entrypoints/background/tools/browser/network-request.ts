@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 
 const DEFAULT_NETWORK_REQUEST_TIMEOUT = 30000; // For sending a single request via content script
@@ -21,7 +21,7 @@ interface NetworkRequestToolParams {
  * NetworkRequestTool - Sends network requests based on provided parameters.
  */
 class NetworkRequestTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.NETWORK_REQUEST;
+  readonly name = TOOL_NAMES.BROWSER.NETWORK_REQUEST;
 
   async execute(args: NetworkRequestToolParams): Promise<ToolResult> {
     const {

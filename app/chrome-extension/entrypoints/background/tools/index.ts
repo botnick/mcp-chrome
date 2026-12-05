@@ -1,13 +1,31 @@
 import { createErrorResponse } from '@/common/tool-handler';
 import type { ToolResult } from '@/common/tool-handler';
 import { ERROR_MESSAGES } from '@/common/constants';
+import { TOOL_SCHEMAS, type ToolName } from '@/common/tools';
 import * as browserTools from './browser';
 import { shouldSettle, waitForSettle } from './settle';
 import { normalizeTargetArgs, toolBudgetMs, withTimeout, TimeoutError } from './tool-guards';
 import { resolveDefaultTab, setAgentTab } from './agent-workspace';
 
-const tools = { ...browserTools } as any;
-const toolsMap = new Map(Object.values(tools).map((tool: any) => [tool.name, tool]));
+type BrowserTool = (typeof browserTools)[keyof typeof browserTools];
+
+/**
+ * Compile-time check (run by `pnpm run compile` in CI): every tool in TOOL_SCHEMAS has an
+ * implementation exported from ./browser. A missing one fails type checking with its name.
+ */
+type MissingTools = Exclude<ToolName, BrowserTool['name']>;
+const allSchemasImplemented: [MissingTools] extends [never] ? true : MissingTools = true;
+void allSchemasImplemented;
+
+/** Only tools that have a schema (i.e. are exposed over MCP) are callable. */
+const implementations = new Map<string, BrowserTool>(
+  Object.values(browserTools).map((tool) => [tool.name, tool]),
+);
+const toolsMap = new Map<string, BrowserTool>();
+for (const { name } of TOOL_SCHEMAS) {
+  const tool = implementations.get(name);
+  if (tool) toolsMap.set(name, tool);
+}
 
 /**
  * Tool call parameter interface
@@ -35,7 +53,6 @@ function wantsDefaultTab(name: string, args: any): boolean {
     case 'chrome_upload_file':
     case 'chrome_handle_dialog':
     case 'chrome_request_element_selection':
-    case 'chrome_get_interactive_elements':
     case 'chrome_network_request':
     case 'performance_start_trace':
     case 'performance_stop_trace':

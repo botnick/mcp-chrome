@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 
 type DialogAction = 'accept' | 'dismiss' | 'arm' | 'disarm';
@@ -42,7 +42,7 @@ async function disarmInternal(tabId: number): Promise<void> {
 }
 
 class HandleDialogTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.HANDLE_DIALOG;
+  readonly name = TOOL_NAMES.BROWSER.HANDLE_DIALOG;
 
   async execute(args: HandleDialogParams): Promise<ToolResult> {
     const { action } = args || ({} as HandleDialogParams);

@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 
 interface HandleDownloadParams {
   filenameContains?: string;
@@ -12,7 +12,7 @@ interface HandleDownloadParams {
  * Tool: wait for a download and return info
  */
 class HandleDownloadTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.HANDLE_DOWNLOAD as any;
+  readonly name = TOOL_NAMES.BROWSER.HANDLE_DOWNLOAD;
 
   async execute(args: HandleDownloadParams): Promise<ToolResult> {
     const filenameContains = String(args?.filenameContains || '').trim();

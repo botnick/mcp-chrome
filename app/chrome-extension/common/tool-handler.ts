@@ -1,4 +1,4 @@
-import type { CallToolResult, TextContent, ImageContent } from 'chrome-mcp-shared';
+import type { CallToolResult, TextContent, ImageContent } from '@/common/mcp-types';
 
 export interface ToolResult extends CallToolResult {
   content: (TextContent | ImageContent)[];

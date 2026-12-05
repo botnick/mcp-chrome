@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { TOOL_NAMES } from 'chrome-mcp-shared';
+import { TOOL_NAMES } from '@/common/tools';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 
 type OwnerTag = 'performance';
@@ -17,7 +17,7 @@ interface StopTraceParams {
 }
 
 interface AnalyzeInsightParams {
-  insightName?: string; // placeholder for future deep insights
+  insightName?: string; // echoed back as requestedInsight
 }
 
 type DebuggeeEvent = (source: chrome.debugger.Debuggee, method: string, params?: any) => void;
@@ -104,108 +104,6 @@ async function saveTraceToDownloads(
   }
 }
 
-async function saveTraceToNativeTemp(
-  json: string,
-  filenamePrefix = 'performance_trace',
-): Promise<{ filename?: string; fullPath?: string } | undefined> {
-  try {
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const filename = `${filenamePrefix}_${timestamp}.json`;
-    const base64 = btoa(unescape(encodeURIComponent(json)));
-
-    const requestId = `trace-temp-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const timeoutMs = 30000;
-    const resp = await new Promise<any>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        chrome.runtime.onMessage.removeListener(listener);
-        reject(new Error('Native temp save timed out'));
-      }, timeoutMs);
-      const listener = (message: any) => {
-        if (
-          message &&
-          message.type === 'file_operation_response' &&
-          message.responseToRequestId === requestId
-        ) {
-          clearTimeout(timer);
-          chrome.runtime.onMessage.removeListener(listener);
-          resolve(message.payload);
-        }
-      };
-      chrome.runtime.onMessage.addListener(listener);
-      chrome.runtime
-        .sendMessage({
-          type: 'forward_to_native',
-          message: {
-            type: 'file_operation',
-            requestId,
-            payload: {
-              action: 'prepareFile',
-              base64Data: base64,
-              fileName: filename,
-            },
-          },
-        })
-        .catch((err) => {
-          clearTimeout(timer);
-          chrome.runtime.onMessage.removeListener(listener);
-          reject(err);
-        });
-    });
-
-    if (resp && resp.success && resp.filePath) {
-      return { filename, fullPath: resp.filePath };
-    }
-  } catch {
-    // ignore, fallback will apply
-  }
-  return undefined;
-}
-
-async function cleanupNativeTempFile(filePath: string): Promise<void> {
-  if (!filePath) return;
-  try {
-    const requestId = `trace-clean-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const timeoutMs = 10000;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        chrome.runtime.onMessage.removeListener(listener);
-        resolve(); // best-effort
-      }, timeoutMs);
-      const listener = (message: any) => {
-        if (
-          message &&
-          message.type === 'file_operation_response' &&
-          message.responseToRequestId === requestId
-        ) {
-          clearTimeout(timer);
-          chrome.runtime.onMessage.removeListener(listener);
-          resolve();
-        }
-      };
-      chrome.runtime.onMessage.addListener(listener);
-      chrome.runtime
-        .sendMessage({
-          type: 'forward_to_native',
-          message: {
-            type: 'file_operation',
-            requestId,
-            payload: {
-              action: 'cleanupFile',
-              filePath,
-            },
-          },
-        })
-        .catch(() => {
-          clearTimeout(timer);
-          chrome.runtime.onMessage.removeListener(listener);
-          resolve();
-        });
-    });
-  } catch {
-    // ignore
-  }
-}
-
 function getOrCreateStopPromise(session: TraceSessionState): Promise<{ completed: boolean }> {
   if (session.stopPromise) return session.stopPromise;
   session.stopPromise = new Promise((resolve) => {
@@ -218,7 +116,7 @@ function getOrCreateStopPromise(session: TraceSessionState): Promise<{ completed
  * Start performance trace
  */
 class PerformanceStartTraceTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.PERFORMANCE_START_TRACE;
+  readonly name = TOOL_NAMES.BROWSER.PERFORMANCE_START_TRACE;
 
   async execute(args: StartTraceParams): Promise<ToolResult> {
     const { reload = false, autoStop = false, durationMs = 5000 } = args || {};
@@ -311,7 +209,7 @@ class PerformanceStartTraceTool extends BaseBrowserToolExecutor {
  * Stop performance trace
  */
 class PerformanceStopTraceTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.PERFORMANCE_STOP_TRACE;
+  readonly name = TOOL_NAMES.BROWSER.PERFORMANCE_STOP_TRACE;
 
   async execute(args: StopTraceParams): Promise<ToolResult> {
     const { saveToDownloads = true, filenamePrefix } = args || {};
@@ -354,18 +252,10 @@ class PerformanceStopTraceTool extends BaseBrowserToolExecutor {
       }
 
       const endedAt = Date.now();
-      const trace = { traceEvents: session.events };
-      const json = JSON.stringify(trace);
-
       let saved: { downloadId?: number; filename?: string; fullPath?: string } | undefined;
       if (saveToDownloads) {
+        const json = JSON.stringify({ traceEvents: session.events });
         saved = await saveTraceToDownloads(json, filenamePrefix || 'performance_trace');
-      } else {
-        // Persist to native temp directory so that analysis can run without Downloads permission
-        const tempSaved = await saveTraceToNativeTemp(json, filenamePrefix || 'performance_trace');
-        if (tempSaved) {
-          saved = { ...tempSaved } as any;
-        }
       }
 
       LAST_RESULTS.set(tabId, {
@@ -406,14 +296,12 @@ class PerformanceStopTraceTool extends BaseBrowserToolExecutor {
 }
 
 /**
- * Analyze last trace (lightweight)
- * Note: Deep insights require DevTools front-end trace engine on the native side; this is a
- * pragmatic first step returning basic metrics and a quick event histogram.
+ * Analyze the last trace: page metrics plus a histogram of trace event names.
  */
 class PerformanceAnalyzeInsightTool extends BaseBrowserToolExecutor {
-  name = TOOL_NAMES.BROWSER.PERFORMANCE_ANALYZE_INSIGHT;
+  readonly name = TOOL_NAMES.BROWSER.PERFORMANCE_ANALYZE_INSIGHT;
 
-  async execute(args: AnalyzeInsightParams & { timeoutMs?: number }): Promise<ToolResult> {
+  async execute(args: AnalyzeInsightParams): Promise<ToolResult> {
     const { insightName } = args || {};
     try {
       const activeTab = await this.resolveTab(args as any);
@@ -431,74 +319,6 @@ class PerformanceAnalyzeInsightTool extends BaseBrowserToolExecutor {
         };
       }
 
-      // Prefer native-side deep analysis when we have a saved file path
-      const fullPath = (result.saved && (result.saved as any).fullPath) || undefined;
-      if (fullPath) {
-        try {
-          const requestId = `trace-analyze-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-          const timeoutMs = Math.max(10000, Math.min((args as any)?.timeoutMs ?? 60000, 300000));
-          const resp = await new Promise<any>((resolve, reject) => {
-            const timer = setTimeout(() => {
-              chrome.runtime.onMessage.removeListener(listener);
-              reject(new Error('Native trace analysis timed out'));
-            }, timeoutMs);
-            const listener = (message: any) => {
-              if (
-                message &&
-                message.type === 'file_operation_response' &&
-                message.responseToRequestId === requestId
-              ) {
-                clearTimeout(timer);
-                chrome.runtime.onMessage.removeListener(listener);
-                resolve(message.payload);
-              }
-            };
-            chrome.runtime.onMessage.addListener(listener);
-            chrome.runtime
-              .sendMessage({
-                type: 'forward_to_native',
-                message: {
-                  type: 'file_operation',
-                  requestId,
-                  payload: { action: 'analyzeTrace', traceFilePath: fullPath, insightName },
-                },
-              })
-              .catch((err) => {
-                clearTimeout(timer);
-                chrome.runtime.onMessage.removeListener(listener);
-                reject(err);
-              });
-          });
-          if (resp && resp.success) {
-            // Best-effort cleanup for temp files (Downloads paths are ignored by native cleaner)
-            await cleanupNativeTempFile(fullPath);
-            return {
-              content: [
-                {
-                  type: 'text',
-                  text: JSON.stringify({
-                    success: true,
-                    url: result.tabUrl,
-                    startedAt: result.startedAt,
-                    endedAt: result.endedAt,
-                    durationMs: result.endedAt - result.startedAt,
-                    metrics: result.metrics || {},
-                    saved: result.saved,
-                    summary: resp.summary,
-                    insight: resp.insight,
-                  }),
-                },
-              ],
-              isError: false,
-            };
-          }
-          // If native returned error, fall through to lightweight analysis
-        } catch (e) {
-          // Fallback to lightweight analysis below
-        }
-      }
-
-      // Lightweight fallback (when no saved file path)
       const counts = new Map<string, number>();
       for (const ev of result.events.slice(0, 100000)) {
         const n = typeof (ev as any)?.name === 'string' ? (ev as any).name : 'unknown';
@@ -515,7 +335,7 @@ class PerformanceAnalyzeInsightTool extends BaseBrowserToolExecutor {
             type: 'text',
             text: JSON.stringify({
               success: true,
-              info: 'Lightweight analysis (no saved file path). Native-side deep analysis unavailable.',
+              info: 'Lightweight analysis: page metrics and the most frequent trace event names.',
               requestedInsight: insightName || null,
               url: result.tabUrl,
               startedAt: result.startedAt,

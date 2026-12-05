@@ -59,8 +59,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { NativeMessageType } from 'chrome-mcp-shared';
-import { BACKGROUND_MESSAGE_TYPES } from '@/common/message-types';
+import { BACKGROUND_MESSAGE_TYPES, NativeMessageType } from '@/common/message-types';
 
 type Health = {
   connected?: boolean;

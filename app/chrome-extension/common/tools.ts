@@ -3,7 +3,6 @@ import type { Tool } from './mcp-types';
 export const TOOL_NAMES = {
   BROWSER: {
     GET_WINDOWS_AND_TABS: 'get_windows_and_tabs',
-    SEARCH_TABS_CONTENT: 'search_tabs_content',
     NAVIGATE: 'chrome_navigate',
     SCREENSHOT: 'chrome_screenshot',
     CLOSE_TABS: 'chrome_close_tabs',
@@ -12,21 +11,13 @@ export const TOOL_NAMES = {
     CLICK: 'chrome_click_element',
     FILL: 'chrome_fill_or_select',
     REQUEST_ELEMENT_SELECTION: 'chrome_request_element_selection',
-    GET_INTERACTIVE_ELEMENTS: 'chrome_get_interactive_elements',
     NETWORK_CAPTURE: 'chrome_network_capture',
-    // Legacy tool names (kept for internal use, not exposed in TOOL_SCHEMAS)
-    NETWORK_CAPTURE_START: 'chrome_network_capture_start',
-    NETWORK_CAPTURE_STOP: 'chrome_network_capture_stop',
     NETWORK_REQUEST: 'chrome_network_request',
-    NETWORK_DEBUGGER_START: 'chrome_network_debugger_start',
-    NETWORK_DEBUGGER_STOP: 'chrome_network_debugger_stop',
     KEYBOARD: 'chrome_keyboard',
     HISTORY: 'chrome_history',
     BOOKMARK_SEARCH: 'chrome_bookmark_search',
     BOOKMARK_ADD: 'chrome_bookmark_add',
     BOOKMARK_DELETE: 'chrome_bookmark_delete',
-    INJECT_SCRIPT: 'chrome_inject_script',
-    SEND_COMMAND_TO_INJECT_SCRIPT: 'chrome_send_command_to_inject_script',
     JAVASCRIPT: 'chrome_javascript',
     CONSOLE: 'chrome_console',
     FILE_UPLOAD: 'chrome_upload_file',
@@ -39,9 +30,17 @@ export const TOOL_NAMES = {
     PERFORMANCE_ANALYZE_INSIGHT: 'performance_analyze_insight',
     GIF_RECORDER: 'chrome_gif_recorder',
   },
-};
+} as const;
 
-export const TOOL_SCHEMAS: Tool[] = [
+/** Name of a tool exposed over MCP. */
+export type ToolName = (typeof TOOL_NAMES.BROWSER)[keyof typeof TOOL_NAMES.BROWSER];
+
+/** An MCP tool schema whose name is one of TOOL_NAMES (the extension must implement it). */
+export interface ToolSchema extends Tool {
+  name: ToolName;
+}
+
+export const TOOL_SCHEMAS: ToolSchema[] = [
   {
     name: TOOL_NAMES.BROWSER.GET_WINDOWS_AND_TABS,
     description:
@@ -107,19 +106,14 @@ export const TOOL_SCHEMAS: Tool[] = [
   {
     name: TOOL_NAMES.BROWSER.PERFORMANCE_ANALYZE_INSIGHT,
     description:
-      'Provides a lightweight summary of the last recorded trace. For deep insights (CWV, breakdowns), integrate native-side DevTools trace engine.',
+      'Provides a lightweight summary of the last recorded trace: page metrics and the most frequent trace event names.',
     inputSchema: {
       type: 'object',
       properties: {
         insightName: {
           type: 'string',
           description:
-            'Optional insight name for future deep analysis (e.g., "DocumentLatency"). Currently informational only.',
-        },
-        timeoutMs: {
-          type: 'number',
-          description:
-            'Timeout for deep analysis via native host (milliseconds). Default 60000. Increase for large traces.',
+            'Optional insight name (e.g., "DocumentLatency"). Informational only: echoed back as requestedInsight.',
         },
         tabId: {
           type: 'number',
