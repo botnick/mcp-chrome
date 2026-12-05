@@ -1,0 +1,14 @@
+[package]
+name = "mcp-chrome-host"
+version = "0.1.0"
+edition = "2021"
+description = "Tiny Chrome native-messaging host: pipes stdin/stdout to the standalone mcp-chrome server's bridge socket"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

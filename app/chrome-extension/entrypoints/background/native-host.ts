@@ -2,7 +2,6 @@ import { NativeMessageType } from 'chrome-mcp-shared';
 import { BACKGROUND_MESSAGE_TYPES } from '@/common/message-types';
 import { NATIVE_HOST, STORAGE_KEYS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '@/common/constants';
 import { handleCallTool } from './tools';
-import { listPublished, getFlow } from './record-replay/flow-store';
 import { acquireKeepalive } from './keepalive-manager';
 
 const LOG_PREFIX = '[NativeHost]';
@@ -413,34 +412,6 @@ export function connectNativeHost(port: number = NATIVE_HOST.DEFAULT_PORT): bool
             },
           });
         }
-      } else if (message.type === 'rr_list_published_flows' && message.requestId) {
-        const requestId = message.requestId;
-        try {
-          const published = await listPublished();
-          const items = [] as any[];
-          for (const p of published) {
-            const flow = await getFlow(p.id);
-            if (!flow) continue;
-            items.push({
-              id: p.id,
-              slug: p.slug,
-              version: p.version,
-              name: p.name,
-              description: p.description || flow.description || '',
-              variables: flow.variables || [],
-              meta: flow.meta || {},
-            });
-          }
-          nativePort?.postMessage({
-            responseToRequestId: requestId,
-            payload: { status: 'success', items },
-          });
-        } catch (error: any) {
-          nativePort?.postMessage({
-            responseToRequestId: requestId,
-            payload: { status: 'error', error: error?.message || String(error) },
-          });
-        }
       } else if (message.type === NativeMessageType.SERVER_STARTED) {
         const port = message.payload?.port;
         currentServerStatus = {
@@ -505,6 +476,7 @@ const WATCHDOG_ALARM_NAME = 'native-host-watchdog';
 const WATCHDOG_INTERVAL_MS = 22_000;
 let watchdogInterval: ReturnType<typeof setInterval> | null = null;
 let watchdogRunning = false;
+let bridgeFailStreak = 0; // require consecutive failures before tearing down a live port
 
 /**
  * Periodic deep health check. Verifies BOTH the native port liveness and the
@@ -530,9 +502,13 @@ async function runWatchdog(): Promise<void> {
     const bridgeHealthy = await probeBridgeHealth();
     const portConnected = nativePort !== null;
 
+    if (bridgeHealthy) bridgeFailStreak = 0;
     if (portConnected && bridgeHealthy) return; // fully healthy, nothing to do
 
+    if (portConnected && !bridgeHealthy && ++bridgeFailStreak < 3) return; // one slow probe != dead
+
     if (portConnected && !bridgeHealthy) {
+      bridgeFailStreak = 0;
       // Port looks alive but the server can't reach the browser (the desync). Drop the
       // stale port so the reconnect path rebuilds the whole bridge from scratch.
       console.warn(
@@ -547,6 +523,9 @@ async function runWatchdog(): Promise<void> {
       await markServerStopped('watchdog_http_dead');
     } else {
       console.debug(`${LOG_PREFIX} Watchdog: not connected (bridge=${bridgeHealthy}) — ensuring`);
+      // The watchdog is the slow path: don't let a long backoff/cooldown block it.
+      clearReconnectTimer();
+      reconnectAttempts = 0;
     }
 
     void ensureNativeConnected('watchdog').catch(() => {});
@@ -562,7 +541,10 @@ async function runWatchdog(): Promise<void> {
  */
 function startWatchdog(): void {
   try {
-    chrome.alarms.create(WATCHDOG_ALARM_NAME, { periodInMinutes: 0.5 });
+    // Only create if missing: re-creating on every SW wake would keep resetting the countdown.
+    chrome.alarms.get(WATCHDOG_ALARM_NAME, (existing) => {
+      if (!existing) chrome.alarms.create(WATCHDOG_ALARM_NAME, { periodInMinutes: 0.5 });
+    });
     chrome.alarms.onAlarm.addListener((alarm) => {
       if (alarm.name === WATCHDOG_ALARM_NAME) void runWatchdog();
     });

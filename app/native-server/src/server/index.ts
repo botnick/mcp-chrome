@@ -23,12 +23,6 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { randomUUID } from 'node:crypto';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { getMcpServer } from '../mcp/mcp-server';
-import { AgentStreamManager } from '../agent/stream-manager';
-import { AgentChatService } from '../agent/chat-service';
-import { CodexEngine } from '../agent/engines/codex';
-import { ClaudeEngine } from '../agent/engines/claude';
-import { closeDb } from '../agent/db';
-import { registerAgentRoutes } from './routes';
 
 // ============================================================
 // Types
@@ -49,16 +43,9 @@ export class Server {
   private nativeHost: NativeMessagingHost | null = null;
   private transportsMap: Map<string, StreamableHTTPServerTransport | SSEServerTransport> =
     new Map();
-  private agentStreamManager: AgentStreamManager;
-  private agentChatService: AgentChatService;
 
   constructor() {
     this.fastify = Fastify({ logger: SERVER_CONFIG.LOGGER_ENABLED });
-    this.agentStreamManager = new AgentStreamManager();
-    this.agentChatService = new AgentChatService({
-      engines: [new CodexEngine(), new ClaudeEngine()],
-      streamManager: this.agentStreamManager,
-    });
     this.setupPlugins();
     this.setupRoutes();
   }
@@ -71,18 +58,19 @@ export class Server {
   }
 
   private async setupPlugins(): Promise<void> {
+    // Reject DNS-rebinding (foreign Host) and any browser page that is not an extension.
+    this.fastify.addHook('onRequest', async (request, reply) => {
+      const host = String(request.headers.host || '').replace(/:\d+$/, '');
+      if (host && host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]') {
+        return reply.code(403).send({ error: 'Forbidden host' });
+      }
+      const origin = request.headers.origin;
+      if (origin && !isAllowedOrigin(origin)) {
+        return reply.code(403).send({ error: 'Forbidden origin' });
+      }
+    });
     await this.fastify.register(cors, {
-      origin: (origin, cb) => {
-        // Allow requests with no origin (e.g., curl, server-to-server)
-        if (!origin) {
-          return cb(null, true);
-        }
-        // Check if origin matches any pattern in whitelist
-        const allowed = SERVER_CONFIG.CORS_ORIGIN.some((pattern) =>
-          pattern instanceof RegExp ? pattern.test(origin) : origin.startsWith(pattern),
-        );
-        cb(null, allowed);
-      },
+      origin: (origin, cb) => cb(null, !origin || isAllowedOrigin(origin)),
       methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
       credentials: true,
     });
@@ -94,12 +82,6 @@ export class Server {
 
     // Extension communication
     this.setupExtensionRoutes();
-
-    // Agent routes (delegated to separate module)
-    registerAgentRoutes(this.fastify, {
-      streamManager: this.agentStreamManager,
-      chatService: this.agentChatService,
-    });
 
     // MCP routes
     this.setupMcpRoutes();
@@ -266,10 +248,14 @@ export class Server {
         };
         await getMcpServer().connect(transport);
       } else {
-        reply.code(HTTP_STATUS.BAD_REQUEST).send({ error: ERROR_MESSAGES.INVALID_MCP_REQUEST });
+        // Unknown session (e.g. server restarted) -> 404 per MCP spec so the client re-initializes.
+        reply
+          .code(sessionId ? 404 : HTTP_STATUS.BAD_REQUEST)
+          .send({ error: sessionId ? 'Session not found' : ERROR_MESSAGES.INVALID_MCP_REQUEST });
         return;
       }
 
+      reply.hijack(); // the MCP transport owns the raw response from here
       try {
         await transport.handleRequest(request.raw, reply.raw, request.body);
       } catch (error) {
@@ -289,20 +275,15 @@ export class Server {
         : undefined;
 
       if (!transport) {
-        reply.code(HTTP_STATUS.BAD_REQUEST).send({ error: ERROR_MESSAGES.INVALID_SSE_SESSION });
+        reply
+          .code(sessionId ? 404 : HTTP_STATUS.BAD_REQUEST)
+          .send({ error: ERROR_MESSAGES.INVALID_SSE_SESSION });
         return;
       }
 
-      reply.raw.setHeader('Content-Type', 'text/event-stream');
-      reply.raw.setHeader('Cache-Control', 'no-cache');
-      reply.raw.setHeader('Connection', 'keep-alive');
-      reply.raw.flushHeaders();
-
+      reply.hijack();
       try {
         await transport.handleRequest(request.raw, reply.raw);
-        if (!reply.sent) {
-          reply.hijack();
-        }
       } catch (error) {
         if (!reply.raw.writableEnded) {
           reply.raw.end();
@@ -322,7 +303,9 @@ export class Server {
         : undefined;
 
       if (!transport) {
-        reply.code(HTTP_STATUS.BAD_REQUEST).send({ error: ERROR_MESSAGES.INVALID_SESSION_ID });
+        reply
+          .code(sessionId ? 404 : HTTP_STATUS.BAD_REQUEST)
+          .send({ error: ERROR_MESSAGES.INVALID_SESSION_ID });
         return;
       }
 
@@ -386,13 +369,11 @@ export class Server {
 
     try {
       await this.fastify.close();
-      closeDb();
       this.isRunning = false;
       this.runningPort = null;
     } catch (err) {
       this.isRunning = false;
       this.runningPort = null;
-      closeDb();
       throw err;
     }
   }
@@ -404,3 +385,11 @@ export class Server {
 
 const serverInstance = new Server();
 export default serverInstance;
+
+function isAllowedOrigin(origin: string): boolean {
+  return (
+    /^chrome-extension:\/\/[a-p]{32}$/.test(origin) ||
+    /^moz-extension:\/\/[0-9a-f-]{36}$/.test(origin) ||
+    /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)
+  );
+}
