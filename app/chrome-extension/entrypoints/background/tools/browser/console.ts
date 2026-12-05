@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { openAgentTab, sessionOf } from '../agent-workspace';
+import { getAgentTab, isAgentGroupTab, openAgentTab, sessionOf } from '../agent-workspace';
 import { TOOL_NAMES } from '@/common/tools';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 import {
@@ -345,7 +345,13 @@ class ConsoleTool extends BaseBrowserToolExecutor {
     sessionId?: string,
   ): Promise<chrome.tabs.Tab> {
     // Check if URL is already open
-    const existingTabs = await chrome.tabs.query({ url });
+    // Reuse only the agent's own tab (the caller's own for a session, any "MCP" group tab
+    // otherwise), never a tab the user is working in.
+    const own = sessionId ? await getAgentTab(sessionId) : null;
+    const existingTabs: chrome.tabs.Tab[] = [];
+    for (const t of await chrome.tabs.query({ url })) {
+      if (sessionId ? t.id === own?.id : await isAgentGroupTab(t)) existingTabs.push(t);
+    }
 
     if (existingTabs.length > 0 && existingTabs[0]?.id) {
       const tab = existingTabs[0];
@@ -360,7 +366,7 @@ class ConsoleTool extends BaseBrowserToolExecutor {
       const createInfo: chrome.tabs.CreateProperties = { url, active: background ? false : true };
       if (typeof windowId === 'number') createInfo.windowId = windowId;
       const newTab =
-        background && typeof windowId !== 'number'
+        (background && typeof windowId !== 'number') || sessionId
           ? await openAgentTab(url, sessionId)
           : await chrome.tabs.create(createInfo);
       // Wait for tab to be ready

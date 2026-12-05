@@ -8,13 +8,20 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ### Changed
 
-- One agent tab per MCP session. The server sends the session id with every tool call and the
-  extension keeps a tab for each session, so several clients can work at once without driving
-  each other's tab. A call without `tabId` acts on the caller's own tab only; a session with no
-  tab yet gets an error that says to call `chrome_navigate` first (which opens one). An explicit
-  `tabId` still works for any tab. `chrome_close_tabs` with no arguments closes only the caller's
-  own tab, and `chrome_network_capture` `stop` ends only the caller's capture. Tabs of a session
-  that has gone away are left open and are not handed to new sessions.
+- One agent window per MCP session (replaces the one-tab-per-session design above). The server
+  sends the session id with every tool call; a session's first `chrome_navigate` opens an unfocused
+  normal window with the page in its "MCP" tab group, and later navigations and tabs opened by
+  tools stay in that window. A call without `tabId` acts only on the caller's own tab (error that
+  says to call `chrome_navigate` first otherwise); an explicit `tabId` still works for any tab.
+  `chrome_switch_tab` refuses a tab in another session's window. A minimized session window is
+  restored (unfocused) before a call, so capture keeps working.
+- `chrome_close_tabs` (every form) refuses to close the last normal window, since that quits
+  Chrome and disconnects every agent. With tab ids or a url it only closes tabs in an "MCP" group
+  (including those left by sessions that have gone); the user's own tabs are refused.
+- `chrome_get_web_content`, `chrome_console` and network capture with a `url` reuse only the
+  agent's own tab, never one the user has open; otherwise they open it in the session's window.
+- `chrome_network_capture`: one capture per tab instead of one per browser; `stop` ends only the
+  caller's capture and says when another session's capture is running.
 
 ## [0.2.0] - 2026-12-06
 

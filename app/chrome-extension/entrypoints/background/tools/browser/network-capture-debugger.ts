@@ -1,6 +1,7 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
 import {
+  agentOwnedTabs,
   NO_SESSION_CAPTURE_MESSAGE,
   openAgentTab,
   sessionCaptureTab,
@@ -806,9 +807,12 @@ class NetworkDebuggerStartTool extends BaseBrowserToolExecutor {
 
     try {
       if (targetUrl) {
-        const existingTabs = await chrome.tabs.query({
-          url: targetUrl.startsWith('http') ? targetUrl : `*://*/*${targetUrl}*`,
-        }); // More specific query
+        const existingTabs = await agentOwnedTabs(
+          await chrome.tabs.query({
+            url: targetUrl.startsWith('http') ? targetUrl : `*://*/*${targetUrl}*`,
+          }),
+          sessionOf(args),
+        ); // More specific query, agent's own tabs only
         if (existingTabs.length > 0 && existingTabs[0]?.id) {
           tabToOperateOn = existingTabs[0];
           // Do not steal focus by default; debugger only needs the tab id

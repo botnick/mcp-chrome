@@ -1,6 +1,7 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
 import {
+  agentOwnedTabs,
   NO_SESSION_CAPTURE_MESSAGE,
   openAgentTab,
   sessionCaptureTab,
@@ -829,7 +830,10 @@ class NetworkCaptureStartTool extends BaseBrowserToolExecutor {
 
       if (targetUrl) {
         // Find tabs matching the URL
-        const matchingTabs = await chrome.tabs.query({ url: targetUrl });
+        const matchingTabs = await agentOwnedTabs(
+          await chrome.tabs.query({ url: targetUrl }),
+          sessionOf(args),
+        );
 
         if (matchingTabs.length > 0) {
           // Use existing tab

@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { openAgentTab, sessionOf } from '../agent-workspace';
+import { getAgentTab, isAgentGroupTab, openAgentTab, sessionOf } from '../agent-workspace';
 import { TOOL_NAMES } from '@/common/tools';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 
@@ -49,12 +49,18 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
         const allTabs = await chrome.tabs.query({});
 
         // Find tab with matching URL
-        const matchingTabs = allTabs.filter((t) => {
+        // Only the agent's own tabs are reused (the caller's own tab for a session, any "MCP"
+        // group tab otherwise): a tab the user is working in is never picked up by URL.
+        const sid = sessionOf(args);
+        const own = sid ? await getAgentTab(sid) : null;
+        const matchingTabs: chrome.tabs.Tab[] = [];
+        for (const t of allTabs) {
           // Normalize URLs for comparison (remove trailing slashes)
           const tabUrl = t.url?.endsWith('/') ? t.url.slice(0, -1) : t.url;
           const targetUrl = url.endsWith('/') ? url.slice(0, -1) : url;
-          return tabUrl === targetUrl;
-        });
+          if (tabUrl !== targetUrl) continue;
+          if (sid ? t.id === own?.id : await isAgentGroupTab(t)) matchingTabs.push(t);
+        }
 
         if (matchingTabs.length > 0) {
           // Use existing tab
@@ -63,9 +69,10 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
         } else {
           // Create new tab with the URL
           console.log(`No existing tab found with URL: ${url}, creating new tab`);
-          tab = background
-            ? await openAgentTab(url, sessionOf(args))
-            : await chrome.tabs.create({ url, active: true });
+          tab =
+            background || sid
+              ? await openAgentTab(url, sid)
+              : await chrome.tabs.create({ url, active: true });
 
           // Wait for page to load
           console.log('Waiting for page to load...');

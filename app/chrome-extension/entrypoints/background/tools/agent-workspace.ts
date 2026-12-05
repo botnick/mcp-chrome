@@ -15,6 +15,9 @@
  *     MCP group", no active tab of the window) — if the session has none yet, the tool
  *     fails with NO_SESSION_TAB_MESSAGE, except chrome_navigate which opens one;
  *   - an explicit tabId still works for any tab (clients can hand tabs to each other);
+ *   - a session works in a window of its own, opened unfocused the first time it needs a
+ *     tab: its tab is the active tab of that window, so it renders whatever the human does
+ *     with their own windows, and another session's chrome_switch_tab cannot hide it;
  *   - a session that vanished (evicted, expired, server restart) leaves its tabs where they
  *     are: they are never closed for it, and a new session does not inherit them.
  * Without a session id (stdio) the shared behaviour above is unchanged.
@@ -36,6 +39,8 @@ export const MAX_SESSIONS = 256;
 
 interface SessionEntry {
   tabId?: number;
+  /** The window this session opened for itself (see openSessionTab). */
+  windowId?: number;
   used: number;
 }
 
@@ -244,6 +249,7 @@ export async function addToAgentGroup(tab: chrome.tabs.Tab): Promise<void> {
  * window (never activates it, never focuses the window) and make it the agent's tab.
  */
 export async function openAgentTab(url: string, sessionId?: string): Promise<chrome.tabs.Tab> {
+  if (sessionId) return openSessionTab(url, sessionId);
   let windowId: number | undefined;
   const [existingGroup] = await findAgentGroups();
   if (existingGroup) windowId = existingGroup.windowId;
@@ -285,3 +291,101 @@ export async function sessionCaptureTab(
 
 export const NO_SESSION_CAPTURE_MESSAGE =
   'No network capture for this session: it has none running on its own tab (pass tabId to stop a specific one).';
+
+async function getWindow(windowId: number | undefined): Promise<chrome.windows.Window | null> {
+  if (typeof windowId !== 'number') return null;
+  try {
+    return await chrome.windows.get(windowId);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Open a tab for a session. The first one opens a window of the session's own — normal type,
+ * NOT focused, so the human's active tab and focus stay where they are — and puts its tab in
+ * that window's "MCP" group. Later tabs of the session open in the same window and become
+ * its active tab (the tab it works in is always the one that renders). If the session's
+ * window was closed, a new one is opened.
+ */
+export function openSessionTab(url: string, sessionId: string): Promise<chrome.tabs.Tab> {
+  // One at a time per session, so two calls of the same session cannot open two windows.
+  const run = (sessionLocks.get(sessionId) ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(() => openSessionTabNow(url, sessionId));
+  sessionLocks.set(sessionId, run);
+  const release = () => {
+    if (sessionLocks.get(sessionId) === run) sessionLocks.delete(sessionId);
+  };
+  run.then(release, release);
+  return run;
+}
+
+const sessionLocks = new Map<string, Promise<unknown>>();
+
+async function openSessionTabNow(url: string, sessionId: string): Promise<chrome.tabs.Tab> {
+  const state = await loadState();
+  const own = await getWindow(state.sessions?.[sessionId]?.windowId);
+  let tab: chrome.tabs.Tab | undefined;
+  let windowId: number | undefined;
+  if (own?.id !== undefined && own.state !== 'minimized') {
+    windowId = own.id;
+    tab = await chrome.tabs.create({ url, windowId, active: true });
+  } else {
+    const win = await chrome.windows.create({ url, focused: false, type: 'normal' });
+    windowId = win?.id;
+    tab = win?.tabs?.[0];
+  }
+  if (!tab || typeof tab.id !== 'number')
+    throw new Error('Failed to open a window for the session');
+  await addToAgentGroup(tab);
+  const tabId = tab.id;
+  await mutate((st) => {
+    const entry = touchSession(st, sessionId);
+    entry.tabId = tabId;
+    entry.windowId = windowId;
+  });
+  return (await getTab(tabId)) || tab;
+}
+
+/** The session that opened this window, if any (used to keep sessions off each other's windows). */
+export async function windowOwner(windowId: number | undefined): Promise<string | undefined> {
+  if (typeof windowId !== 'number') return undefined;
+  const sessions = (await loadState()).sessions ?? {};
+  return Object.keys(sessions).find((id) => sessions[id].windowId === windowId);
+}
+
+/**
+ * Of tabs found by URL, only the agent's own: the session's current tab for a session, any tab
+ * in an "MCP" group otherwise. A tab the user is working in is never reused by URL.
+ */
+export async function agentOwnedTabs(
+  tabs: chrome.tabs.Tab[],
+  sessionId?: string,
+): Promise<chrome.tabs.Tab[]> {
+  const own = sessionId ? await getAgentTab(sessionId) : null;
+  const out: chrome.tabs.Tab[] = [];
+  for (const t of tabs) {
+    if (sessionId ? t.id === own?.id : await isAgentGroupTab(t)) out.push(t);
+  }
+  return out;
+}
+
+/**
+ * A minimized window does not render, so nothing can be captured from it. If the window is the
+ * session's OWN (never a window of the user), bring it back to normal without asking for focus.
+ * Returns true when it had to be restored.
+ */
+export async function showSessionWindow(sessionId: string, tabId: number): Promise<boolean> {
+  try {
+    const tab = await getTab(tabId);
+    if (!tab || (await windowOwner(tab.windowId)) !== sessionId) return false;
+    const win = await getWindow(tab.windowId);
+    if (win?.id === undefined || win.state !== 'minimized') return false;
+    await chrome.windows.update(win.id, { state: 'normal' });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return true;
+  } catch {
+    return false;
+  }
+}

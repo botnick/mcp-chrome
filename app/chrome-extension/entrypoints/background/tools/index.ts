@@ -9,6 +9,7 @@ import {
   NO_SESSION_TAB_MESSAGE,
   resolveDefaultTab,
   setAgentTab,
+  showSessionWindow,
   withSession,
 } from './agent-workspace';
 
@@ -149,6 +150,9 @@ export const handleCallTool = async (param: ToolCallParam) => {
         return createErrorResponse(NO_SESSION_TAB_MESSAGE);
       }
     }
+    // The session's own window may have been minimized by the user: it cannot render like that.
+    if (sessionId && typeof args?.tabId === 'number')
+      await showSessionWindow(sessionId, args.tabId);
   } catch (error) {
     return createErrorResponse(error instanceof Error ? error.message : String(error));
   }
