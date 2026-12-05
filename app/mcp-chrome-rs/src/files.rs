@@ -361,7 +361,8 @@ mod tests {
         assert_eq!(r["success"], json!(true), "{r}");
         assert_eq!(r["size"], json!(2));
         let p = r["filePath"].as_str().unwrap().to_string();
-        assert!(p.ends_with("chrome-mcp-uploads/t-mcp-unit.txt"), "{p}");
+        let expected = Path::new("chrome-mcp-uploads").join("t-mcp-unit.txt");
+        assert!(Path::new(&p).ends_with(&expected), "{p}");
         let rb = handle(&json!({"action":"readBase64File","filePath":p})).unwrap();
         assert_eq!(rb["base64Data"], json!("aGk="));
         assert_eq!(
