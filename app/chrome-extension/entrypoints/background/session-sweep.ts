@@ -21,6 +21,7 @@ import {
   forgetSession,
   isAgentGroupTab,
   knownSessionIds,
+  resetForBrowserStart,
   sessionOpenedTabs,
   tabOwner,
 } from './tools/agent-workspace';
@@ -42,15 +43,24 @@ interface SweepState {
 }
 
 let cache: SweepState | null = null;
+let loading: Promise<SweepState> | null = null;
 
-async function load(): Promise<SweepState> {
-  if (cache) return cache;
-  try {
-    cache = ((await chrome.storage.session.get(STORAGE_KEY))?.[STORAGE_KEY] as SweepState) || {};
-  } catch {
-    cache = {};
-  }
-  return cache;
+/** Concurrent first calls share one load, so no handler works on a copy that is then dropped. */
+function load(): Promise<SweepState> {
+  if (cache) return Promise.resolve(cache);
+  loading ??= (async () => {
+    let st: SweepState;
+    try {
+      st = ((await chrome.storage.session.get(STORAGE_KEY))?.[STORAGE_KEY] as SweepState) || {};
+    } catch {
+      st = {};
+    }
+    cache ??= st;
+    return cache;
+  })().finally(() => {
+    loading = null;
+  });
+  return loading;
 }
 
 async function save(st: SweepState): Promise<void> {
@@ -229,6 +239,7 @@ export function initSessionSweep(): void {
     if (alarm.name === ALARM) void sweepOrphans();
   });
   chrome.runtime.onStartup.addListener(() => {
-    void markRestoredGroupTabs();
+    // Ids from the last browser run name other tabs/windows now: forget them before anything uses them.
+    void resetForBrowserStart().then(markRestoredGroupTabs);
   });
 }

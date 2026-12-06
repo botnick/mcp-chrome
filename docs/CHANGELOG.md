@@ -42,8 +42,8 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 - MCP sessions get windows of their own. The server sends the session id with every tool call;
   a session's first `chrome_navigate` opens an unfocused normal window with the page in its "MCP"
-  tab group. A call without `tabId` acts on the session's current tab only (a session with none
-  gets an error saying to call `chrome_navigate` first). `chrome_navigate` with `newWindow`,
+  tab group. A call without `tabId` acts on the session's current tab; a session with none yet
+  acts on the tab the user is looking at, as before, but never on another session's tab. `chrome_navigate` with `newWindow`,
   `width` or `height` opens another window of the same session at that size (unfocused unless
   `background:false`) and never reuses a tab; a session may own several windows and tabs, and
   works in any of them by `tabId`. An explicit `tabId` works for any tab and becomes the

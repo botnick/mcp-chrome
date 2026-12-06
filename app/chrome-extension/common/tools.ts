@@ -41,12 +41,12 @@ export interface ToolSchema extends Tool {
 }
 
 /**
- * Shared wording for the optional tabId of the tools that act on one tab. An MCP session (HTTP
- * clients) never touches a tab it did not open or name; without a session (stdio) the older
- * shared "MCP group" behaviour applies.
+ * Shared wording for the optional tabId of the tools that act on one tab. Every MCP client has a
+ * session (stdio ones through `mcp-chrome stdio`); only the extension's own calls have none and
+ * keep the older shared "MCP group" behaviour.
  */
 const TAB_ID_DESC =
-  'Target tab ID (numeric strings accepted). Default: this MCP session\'s own current tab (the one it last opened or addressed, while it is still open); with none the call fails, so call chrome_navigate first. Without an MCP session (stdio) the default is the active tab of the "MCP" tab group, else the last tab the agent worked in, else the active tab. The result reports the tabId used; pass it explicitly. A closed/unknown tabId is an error, never a silent fallback.';
+  "Target tab ID (numeric strings accepted). Default: this MCP session's own current tab (the one it last opened or addressed, while it is still open); until it has one, the tab the user is looking at (never another session's tab). The result reports the tabId used; pass it explicitly. A closed/unknown tabId is an error, never a silent fallback.";
 
 export const TOOL_SCHEMAS: ToolSchema[] = [
   {
@@ -300,7 +300,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   {
     name: TOOL_NAMES.BROWSER.NAVIGATE,
     description:
-      'Navigate to a URL, refresh a tab, or go back/forward. An MCP session works in windows of its own: the first call opens an unfocused window (tab in a group titled "MCP"), later calls without tabId navigate the session\'s current tab. newWindow/width/height open another window of the session; newTab (or windowId of one of its own windows) opens an extra tab in it and leaves the other tabs untouched. A session never navigates a tab it did not open unless you pass that tabId. Returns tabId and windowId — pass tabId to other tools. Bare hosts get a scheme (example.com -> https://, localhost/IPs -> http://). Without an MCP session (stdio) the older shared behaviour applies: a background tab in the "MCP" group of the last-focused window.',
+      'Navigate to a URL, refresh a tab, or go back/forward. An MCP session works in windows of its own: the first call opens an unfocused window (tab in a group titled "MCP"), later calls without tabId navigate the session\'s current tab. newWindow/width/height open another window of the session; newTab (or windowId of one of its own windows) opens an extra tab in it and leaves the other tabs untouched. A session never navigates a tab it did not open unless you pass that tabId. Returns tabId and windowId — pass tabId to other tools. Bare hosts get a scheme (example.com -> https://, localhost/IPs -> http://).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -322,7 +322,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         windowId: {
           type: 'number',
           description:
-            "Session: open the new tab in this window when it is one of the session's own windows (else ignored). Without a session (stdio): open the tab in this window, outside the MCP group, or pick its active tab for refresh/back/forward when tabId is omitted.",
+            "Session: open the new tab in this window when it is one of the session's own windows (else ignored); for refresh/back/forward without tabId, pick the active tab of this window.",
         },
         newTab: {
           type: 'boolean',

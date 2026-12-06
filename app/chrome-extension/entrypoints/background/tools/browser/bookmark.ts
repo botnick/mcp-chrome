@@ -2,7 +2,7 @@ import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from '@/common/tools';
 import { getMessage } from '@/utils/i18n';
-import { getAgentTab, sessionOf } from '../agent-workspace';
+import { resolveDefaultTab, sessionOf } from '../agent-workspace';
 
 /**
  * Bookmark search tool parameters interface
@@ -377,9 +377,9 @@ class BookmarkAddTool extends BaseBrowserToolExecutor {
       let bookmarkTitle = title;
 
       if (!bookmarkUrl) {
-        // Get current active tab (a session's own tab, for a caller with an MCP session id)
+        // Get current active tab (for a session: its own tab, else the tab the user is looking at)
         const sid = sessionOf(args);
-        const own = sid ? await getAgentTab(sid) : null;
+        const own = sid ? await resolveDefaultTab(sid) : null;
         const tabs = sid
           ? own
             ? [own]

@@ -44,7 +44,11 @@ restarts; when Chrome reconnects, the new host process attaches to the running s
 The server gives every MCP session an id and sends it with each tool call. The extension keeps, per
 session, the tabs and windows the session opened (`agent-workspace.ts`, in `chrome.storage.session`
 with a mirror in `chrome.storage.local` so an extension reload does not forget them). A call without
-`tabId` resolves to the session's own tab; it never falls back to the user's active tab.
+`tabId` resolves to the session's own tab; a session with none yet gets the active tab of the
+last-focused normal window, unless that tab belongs to another session or is an unowned "MCP" group
+tab (then the call fails). That tab does not become the session's: `chrome_navigate` still opens the
+session's own window. Tab and window ids start over when the browser restarts, so on
+`runtime.onStartup` the session table and its mirror are dropped before anything reads them.
 
 Two messages go from the server to the extension besides tool calls, both ignored by an extension
 that does not know them:

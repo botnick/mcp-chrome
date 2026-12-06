@@ -55,11 +55,14 @@ Every MCP session (one per connected client) works in windows of its own, so any
 share one Chrome without driving each other's tabs:
 
 - The first `chrome_navigate` of a session opens an unfocused normal window with the page in a tab
-  group titled "MCP". A tool call without `tabId` acts on that session's current tab only; a session
-  that has none gets an error telling it to call `chrome_navigate` first.
+  group titled "MCP". A tool call without `tabId` acts on that session's current tab. Until the session
+  has one it acts on the tab you are looking at, as before ("summarize this page" still works), but
+  never on another session's tab, and `chrome_navigate` opens the session's own window instead of
+  navigating yours.
 - `chrome_navigate` takes `newWindow` (another window of the same session), `newTab` (an extra tab in
   the session's own window, other tabs untouched) and `width`/`height`.
-- A session never navigates or reads a tab it did not open unless it names that tab by `tabId`.
+- A session never navigates a tab it did not open, and never touches another session's tab, unless it
+  names that tab by `tabId`.
   `chrome_close_tabs` with `url` closes only the session's own tabs.
 - When a session ends (DELETE, idle expiry, eviction) the server tells the extension and the tabs it
   opened are closed. After a server restart, tabs of sessions that no longer exist are closed after

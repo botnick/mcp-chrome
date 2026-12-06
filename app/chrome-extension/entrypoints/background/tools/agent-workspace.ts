@@ -9,21 +9,25 @@
  *   3. otherwise the active tab of the current window — which then becomes the agent's
  *      current tab, so later calls stay on it even after the human switches tabs.
  *
- * Per-session mode: when the server passes an MCP session id (HTTP clients), every session
+ * Per-session mode: the server passes the MCP session id with every call (HTTP clients, and
+ * stdio clients through `mcp-chrome stdio`, which opens an HTTP session), and every session
  * has its OWN agent tab, so two clients never drive each other's tab:
- *   - a call without tabId uses that session's tab and nothing else (no "active tab of the
- *     MCP group", no active tab of the window) — if the session has none yet, the tool
- *     fails with NO_SESSION_TAB_MESSAGE, except chrome_navigate which opens one;
+ *   - a call without tabId uses that session's tab; until the session has one, the tab the
+ *     user is looking at (as before sessions), but never another session's tab or an unowned
+ *     "MCP" group tab — then the tool fails with NO_SESSION_TAB_MESSAGE;
+ *   - chrome_navigate without tabId never navigates the user's tab: it opens the session's own;
  *   - an explicit tabId still works for any tab (clients can hand tabs to each other);
  *   - a session works in a window of its own, opened unfocused the first time it needs a
  *     tab: its tab is the active tab of that window, so it renders whatever the human does
  *     with their own windows, and another session's chrome_switch_tab cannot hide it;
- *   - a session that vanished (evicted, expired, server restart) leaves its tabs where they
- *     are: they are never closed for it, and a new session does not inherit them.
- * Without a session id (stdio) the shared behaviour above is unchanged.
+ *   - the tabs a session opened are closed when it ends, or after a grace period when the
+ *     server no longer knows it (see session-sweep.ts); a new session does not inherit them
+ *     unless it names one by tabId.
+ * Without a session id (calls from the extension itself) the shared behaviour above applies.
  *
- * State lives in chrome.storage.session so it survives service-worker restarts but not a
- * browser restart.
+ * State lives in chrome.storage.session (survives service-worker restarts), mirrored into
+ * chrome.storage.local so an extension reload (self-update) keeps it; it is dropped when the
+ * browser restarts, because tab and window ids start over.
  */
 
 export const AGENT_GROUP_TITLE = 'MCP';
@@ -32,7 +36,7 @@ const STORAGE_KEY = 'mcpAgentWorkspace';
 
 /** Error text for a session-scoped call that has no tab yet. */
 export const NO_SESSION_TAB_MESSAGE =
-  'No tab for this session: call chrome_navigate first or pass tabId (see get_windows_and_tabs).';
+  'No tab for this session yet, and the tab in front belongs to another session: call chrome_navigate first or pass tabId (see get_windows_and_tabs).';
 
 /** Sessions kept in storage; the oldest-used are forgotten first (their tabs are left alone). */
 export const MAX_SESSIONS = 256;
@@ -70,16 +74,42 @@ export function withSession<T extends object>(args: T, sessionId: string | undef
 }
 
 let cache: WorkspaceState | null = null;
+/** The load in progress, so concurrent first calls share one state object (and no update is lost). */
+let loading: Promise<WorkspaceState> | null = null;
 
-async function loadState(): Promise<WorkspaceState> {
-  if (cache) return cache;
+function loadState(): Promise<WorkspaceState> {
+  if (cache) return Promise.resolve(cache);
+  loading ??= (async () => {
+    let state: WorkspaceState;
+    try {
+      const got = await chrome.storage.session.get(STORAGE_KEY);
+      state = (got?.[STORAGE_KEY] as WorkspaceState) || (await recoverMirror());
+    } catch {
+      state = {};
+    }
+    // A saveState that ran meanwhile wins: it already holds the newer state.
+    cache ??= state;
+    return cache;
+  })().finally(() => {
+    loading = null;
+  });
+  return loading;
+}
+
+/**
+ * The browser (re)started: tab and window ids start over, so every id remembered from the last
+ * run may now name a different tab or window, including the user's own. Forget them all (the
+ * mirror too); the tabs Chrome restored into an "MCP" group are handled as orphans by
+ * session-sweep.ts.
+ */
+export async function resetForBrowserStart(): Promise<void> {
+  cache = {};
   try {
-    const got = await chrome.storage.session.get(STORAGE_KEY);
-    cache = (got?.[STORAGE_KEY] as WorkspaceState) || (await recoverMirror());
+    await chrome.storage.local.remove(STORAGE_KEY);
   } catch {
-    cache = {};
+    // nothing to forget
   }
-  return cache;
+  await saveState({});
 }
 
 /**
@@ -257,11 +287,37 @@ export async function isAgentGroupTab(tab: chrome.tabs.Tab): Promise<boolean> {
 }
 
 /**
+ * The tab the user is looking at (active tab of the last-focused normal window), for a session
+ * that has no tab of its own yet: "read/screenshot/click the page I have open" keeps working as it
+ * did before sessions. Never a tab another session works in, never an unowned "MCP" group tab.
+ * It does not become the session's tab: the next call follows the user's active tab again, and
+ * chrome_navigate opens the session's own window instead of navigating the user's tab.
+ */
+async function userActiveTab(sessionId: string): Promise<chrome.tabs.Tab | null> {
+  let active: chrome.tabs.Tab | undefined;
+  try {
+    [active] = await chrome.tabs.query({
+      active: true,
+      lastFocusedWindow: true,
+      windowType: 'normal',
+    });
+  } catch {
+    return null;
+  }
+  if (!active || typeof active.id !== 'number') return null;
+  const owner = (await windowOwner(active.windowId)) ?? (await tabOwner(active.id));
+  if (owner) return owner === sessionId ? active : null;
+  if (await isAgentGroupTab(active)) return null;
+  return active;
+}
+
+/**
  * Default tab for a call without tabId: MCP-group/agent tab, else the active tab.
- * With a session id: the session's own tab, or null (never the human's active tab).
+ * With a session id: the session's own tab, else (no tab of its own yet) the tab the user is
+ * looking at (see userActiveTab), never another session's tab.
  */
 export async function resolveDefaultTab(sessionId?: string): Promise<chrome.tabs.Tab | null> {
-  if (sessionId) return getSessionTab(sessionId);
+  if (sessionId) return (await getSessionTab(sessionId)) ?? (await userActiveTab(sessionId));
   const agent = await getAgentTab();
   if (agent) return agent;
   const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
