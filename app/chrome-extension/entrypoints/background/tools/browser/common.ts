@@ -15,6 +15,44 @@ import {
 } from '../agent-workspace';
 
 /**
+ * The tab as it is once a navigation has committed. chrome.tabs.update/reload/goBack return
+ * before the page changes, so chrome.tabs.get right after them still shows the old URL.
+ * Waits (bounded) until the URL differs from `before` with no pending navigation, or the tab
+ * went through loading and is complete; gives up early when nothing starts loading (same-URL
+ * no-op) and after `timeoutMs` for pages that never finish, returning the tab as it is then.
+ */
+export async function settledTab(
+  tabId: number,
+  before: { url?: string },
+  timeoutMs = 8000,
+): Promise<chrome.tabs.Tab> {
+  const start = Date.now();
+  let sawLoading = false;
+  for (;;) {
+    const tab = await chrome.tabs.get(tabId);
+    const pending = !!tab.pendingUrl;
+    if (pending || tab.status === 'loading') sawLoading = true;
+    const changed = (tab.url || '') !== (before.url || '');
+    const elapsed = Date.now() - start;
+    if (!pending && changed && (tab.status === 'complete' || elapsed > 3000)) return tab;
+    if (!pending && !changed && sawLoading && tab.status === 'complete') return tab;
+    if (!sawLoading && !changed && elapsed > 800) return tab;
+    if (elapsed > timeoutMs) return tab;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+/** `{tabId, url}` of each tab of a freshly created window, after their first navigation commits. */
+async function settledTabs(tabs?: chrome.tabs.Tab[]): Promise<{ tabId?: number; url?: string }[]> {
+  return Promise.all(
+    (tabs || []).map(async (t) => {
+      const tab = t.id ? await settledTab(t.id, { url: t.url }) : t;
+      return { tabId: tab.id, url: tab.url || tab.pendingUrl };
+    }),
+  );
+}
+
+/**
  * Move one step in a tab's history. chrome.tabs.goBack/goForward can answer "Cannot find a next
  * page in history" for a tab that does have history (seen on tabs the extension navigated), so on
  * that error the page itself is asked (history.go) and the move is confirmed by the tab's URL or
@@ -157,12 +195,13 @@ class NavigateTool extends BaseBrowserToolExecutor {
         console.log('Refreshing current active tab');
         const targetTab = await this.resolveTab(args);
         if (!targetTab.id) return createErrorResponse('No target tab found to refresh');
+        const beforeRefresh = { url: targetTab.url };
         await chrome.tabs.reload(targetTab.id);
 
         console.log(`Refreshed tab ID: ${targetTab.id}`);
 
-        // Get updated tab information
-        const updatedTab = await chrome.tabs.get(targetTab.id);
+        // Updated tab information once the reload has finished
+        const updatedTab = await settledTab(targetTab.id, beforeRefresh);
 
         // Trigger auto-capture on refresh
         await this.triggerAutoCapture(updatedTab.id!, updatedTab.url);
@@ -202,6 +241,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
           focusWindow: background !== true,
         });
 
+        const beforeMove = { url: (await chrome.tabs.get(targetTab.id)).url };
         const moved = await goInHistory(targetTab.id, url === 'forward' ? 1 : -1);
         if (!moved) {
           return createErrorResponse(
@@ -210,7 +250,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
         }
         console.log(`Navigated ${url} in tab ID: ${targetTab.id}`);
 
-        const updatedTab = await chrome.tabs.get(targetTab.id);
+        const updatedTab = await settledTab(targetTab.id, beforeMove);
 
         // Trigger auto-capture on history navigation
         await this.triggerAutoCapture(updatedTab.id!, updatedTab.url);
@@ -326,9 +366,11 @@ class NavigateTool extends BaseBrowserToolExecutor {
         console.log(
           `URL already open in Tab ID: ${existingTab.id}, Window ID: ${existingTab.windowId}`,
         );
-        // Update URL only when explicit tab specified and url differs
-        if (explicitTab && typeof explicitTab.id === 'number') {
-          await chrome.tabs.update(explicitTab.id, { url });
+        // An explicit tab is navigated to the url; a matching tab of the agent is only brought forward
+        const navigated = !!explicitTab && typeof explicitTab.id === 'number';
+        const beforeUrl = { url: existingTab.url };
+        if (navigated) {
+          await chrome.tabs.update(explicitTab!.id!, { url });
         }
         // Optionally bring to foreground based on background flag
         await this.ensureFocus(existingTab, {
@@ -338,7 +380,9 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
         console.log(`Activated existing Tab ID: ${existingTab.id}`);
         // Get updated tab information and return it
-        const updatedTab = await chrome.tabs.get(existingTab.id);
+        const updatedTab = navigated
+          ? await settledTab(existingTab.id, beforeUrl)
+          : await chrome.tabs.get(existingTab.id);
         await setAgentTab(existingTab.id, sid);
 
         // Trigger auto-capture on existing tab activation
@@ -350,7 +394,9 @@ class NavigateTool extends BaseBrowserToolExecutor {
               type: 'text',
               text: JSON.stringify({
                 success: true,
-                message: 'Activated existing tab',
+                message: navigated
+                  ? `Navigated tab ${updatedTab.id} to the URL`
+                  : 'Activated existing tab (URL already open)',
                 tabId: updatedTab.id,
                 windowId: updatedTab.windowId,
                 url: updatedTab.url,
@@ -387,12 +433,16 @@ class NavigateTool extends BaseBrowserToolExecutor {
           });
           message = "Opened URL in a new tab of the session's own window (MCP group)";
         } else if (agentTab?.id !== undefined && (await isAgentGroupTab(agentTab))) {
+          const before = { url: agentTab.url };
           await chrome.tabs.update(agentTab.id, { url });
-          target = await chrome.tabs.get(agentTab.id);
-          message = "Navigated the session's tab (MCP group)";
+          target = await settledTab(agentTab.id, before);
+          message = `Navigated tab ${agentTab.id} (the session's tab, MCP group)`;
         } else {
           target = await openSessionTab(url, sid);
           message = "Opened URL in the session's own window (MCP group, not focused)";
+        }
+        if (target.id && message.startsWith('Opened')) {
+          target = await settledTab(target.id, { url: target.url });
         }
         if (target.id) await this.triggerAutoCapture(target.id, target.url);
         return {
@@ -404,7 +454,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
                 message,
                 tabId: target.id,
                 windowId: target.windowId,
-                url: target.pendingUrl || target.url,
+                url: target.url || target.pendingUrl,
               }),
             },
           ],
@@ -421,12 +471,16 @@ class NavigateTool extends BaseBrowserToolExecutor {
         let target: chrome.tabs.Tab;
         let message: string;
         if (agentTab?.id !== undefined && (await isAgentGroupTab(agentTab))) {
+          const before = { url: agentTab.url };
           await chrome.tabs.update(agentTab.id, { url });
-          target = await chrome.tabs.get(agentTab.id);
-          message = "Navigated the agent's tab (MCP group, background)";
+          target = await settledTab(agentTab.id, before);
+          message = `Navigated tab ${agentTab.id} (the agent's tab, MCP group, background)`;
         } else {
           target = await openAgentTab(url, sid);
           message = 'Opened URL in a new background tab in the "MCP" tab group';
+        }
+        if (target.id && message.startsWith('Opened')) {
+          target = await settledTab(target.id, { url: target.url });
         }
         if (target.id) await this.triggerAutoCapture(target.id, target.url);
         return {
@@ -438,7 +492,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
                 message,
                 tabId: target.id,
                 windowId: target.windowId,
-                url: target.pendingUrl || target.url,
+                url: target.url || target.pendingUrl,
               }),
             },
           ],
@@ -475,12 +529,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
                   success: true,
                   message: 'Opened URL in new window',
                   windowId: newWindow.id,
-                  tabs: newWindow.tabs
-                    ? newWindow.tabs.map((tab) => ({
-                        tabId: tab.id,
-                        url: tab.url,
-                      }))
-                    : [],
+                  tabs: await settledTabs(newWindow.tabs),
                 }),
               },
             ],
@@ -515,9 +564,10 @@ class NavigateTool extends BaseBrowserToolExecutor {
           );
 
           if (newTab.id) await setAgentTab(newTab.id, sid);
+          const openedTab = newTab.id ? await settledTab(newTab.id, { url: newTab.url }) : newTab;
           // Trigger auto-capture on new tab
           if (newTab.id) {
-            await this.triggerAutoCapture(newTab.id, newTab.url);
+            await this.triggerAutoCapture(newTab.id, openedTab.url);
           }
 
           return {
@@ -529,7 +579,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
                   message: 'Opened URL in new tab in existing window',
                   tabId: newTab.id,
                   windowId: targetWindow.id,
-                  url: newTab.url,
+                  url: openedTab.url || openedTab.pendingUrl,
                 }),
               },
             ],
@@ -565,12 +615,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
                     success: true,
                     message: 'Opened URL in new window',
                     windowId: fallbackWindow.id,
-                    tabs: fallbackWindow.tabs
-                      ? fallbackWindow.tabs.map((tab) => ({
-                          tabId: tab.id,
-                          url: tab.url,
-                        }))
-                      : [],
+                    tabs: await settledTabs(fallbackWindow.tabs),
                   }),
                 },
               ],

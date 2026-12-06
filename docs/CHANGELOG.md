@@ -25,6 +25,10 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ### Fixed
 
+- `chrome_navigate` (navigate with `tabId`, `back`, `forward`, refresh, new tab/window) answered with the
+  URL the tab had before the navigation, and "Activated existing tab" after navigating a given tab.
+  It now waits until the navigation has committed (bounded) and returns the tab's real URL, with a
+  message that says what was done. `chrome_get_web_content` reads the tab again after opening a page.
 - `chrome_navigate` with `back` / `forward` failed with "Cannot find a next page in history" on tabs
   that do have history; it now falls back to `history.go` when `chrome.tabs.goBack`/`goForward`
   refuse, and says plainly when there is no such page.

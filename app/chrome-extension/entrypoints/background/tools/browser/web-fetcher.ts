@@ -39,7 +39,7 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
 
     try {
       // Get tab to fetch content from
-      let tab;
+      let tab: chrome.tabs.Tab;
 
       if (typeof explicitTabId === 'number') {
         tab = await this.getTabOrThrow(explicitTabId);
@@ -100,11 +100,14 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
         await chrome.windows.update(tab.windowId, { focused: true });
       }
 
+      // The tab object may predate the page load (just opened, or still navigating): read it again
+      const live = await chrome.tabs.get(tab.id).catch(() => null);
+
       // Prepare result object
       const result: any = {
         success: true,
-        url: tab.url,
-        title: tab.title,
+        url: live?.url ?? tab.url,
+        title: live?.title ?? tab.title,
       };
 
       await this.injectContentScript(tab.id, ['inject-scripts/web-fetcher-helper.js']);
