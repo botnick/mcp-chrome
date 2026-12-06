@@ -6,6 +6,13 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-06
+
+Upgrade the server binary and the extension together. With a 0.3.0 server, the in-page upload of
+`chrome_upload_file` (used when the extension has no access to file URLs) reads a file from disk
+(`filePath`, or a `fileUrl` the host downloaded) in one message, so it only works for files under
+about 700 KB.
+
 ### Fixed
 
 - `chrome_upload_file` failed on pages where Chrome refuses `DOM.setFileInputFiles` ("Not allowed", the
