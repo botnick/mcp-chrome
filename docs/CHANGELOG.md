@@ -6,6 +6,13 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ## [Unreleased]
 
+### Fixed
+
+- `chrome_switch_tab` always answered "Successfully switched" even when the window did not get focus
+  (a window manager can refuse focus to an app that does not hold it). The answer now carries
+  `tabActive` and `windowFocused` as Chrome reports them, and the message says what happened: focus
+  granted, refused, or not requested (no `windowId`). The call still succeeds when the tab is active.
+
 ## [0.3.0] - 2026-12-06
 
 Upgrade the server binary and the extension together. Mixed versions keep working, with the 0.2.0

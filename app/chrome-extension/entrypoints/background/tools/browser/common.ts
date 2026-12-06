@@ -890,12 +890,33 @@ class SwitchTabTool extends BaseBrowserToolExecutor {
           );
         }
       }
-      if (windowId !== undefined) {
+      const focusAsked = windowId !== undefined;
+      if (focusAsked) {
         await chrome.windows.update(windowId, { focused: true });
       }
       await chrome.tabs.update(tabId, { active: true });
 
-      const updatedTab = await chrome.tabs.get(tabId);
+      let updatedTab = await chrome.tabs.get(tabId);
+      let win = await chrome.windows.get(updatedTab.windowId);
+      // The window manager may take a moment to hand the focus over, or refuse (a desktop can stop an
+      // app that does not hold the focus from taking it): report what Chrome says, not what was asked.
+      for (let i = 0; focusAsked && !win.focused && i < 6; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        win = await chrome.windows.get(updatedTab.windowId);
+      }
+      updatedTab = await chrome.tabs.get(tabId);
+      const tabActive = !!updatedTab.active;
+      const windowFocused = !!win.focused;
+      let message: string;
+      if (!tabActive) {
+        message = `Asked Chrome to activate tab ${tabId}, but it is not the active tab of its window.`;
+      } else if (!focusAsked) {
+        message = `Tab ${tabId} is the active tab of its window. Window focus was not changed (no windowId given).`;
+      } else if (windowFocused) {
+        message = `Switched to tab ${tabId}; its window has focus.`;
+      } else {
+        message = `Tab ${tabId} is the active tab of its window, but the window did not get focus (the window manager refused or Chrome is not the focused app): keyboard input still goes to another window.`;
+      }
 
       return {
         content: [
@@ -903,10 +924,12 @@ class SwitchTabTool extends BaseBrowserToolExecutor {
             type: 'text',
             text: JSON.stringify({
               success: true,
-              message: `Successfully switched to tab ID: ${tabId}`,
+              message,
               tabId: updatedTab.id,
               windowId: updatedTab.windowId,
               url: updatedTab.url,
+              tabActive,
+              windowFocused,
             }),
           },
         ],
