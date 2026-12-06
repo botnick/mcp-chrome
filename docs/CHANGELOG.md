@@ -6,6 +6,12 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
+Upgrade the server binary and the extension together. Mixed versions keep working, with the 0.2.0
+behaviour (one shared agent tab): an older extension ignores the session id, an older server sends
+none.
+
 ### Added
 
 - Tabs of MCP sessions that are gone are closed. The server sends `session_closed` when a session is
