@@ -428,7 +428,8 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: TOOL_NAMES.BROWSER.SWITCH_TAB,
-    description: 'Switch to a specific browser tab',
+    description:
+      'Make a tab the active tab of its window. With windowId it also asks for focus on that window. The answer reports tabActive and windowFocused as Chrome sees them: success does not mean the window got keyboard focus (a window manager can refuse).',
     inputSchema: {
       type: 'object',
       properties: {
