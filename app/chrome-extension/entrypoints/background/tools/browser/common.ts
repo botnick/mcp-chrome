@@ -64,6 +64,7 @@ interface NavigateToolParams {
   refresh?: boolean;
   tabId?: number;
   windowId?: number;
+  newTab?: boolean; // session only: open the URL in an extra tab of the session's own window, leave its other tabs as they are
   background?: boolean; // default true: do not activate tab or focus window. Pass false to explicitly bring the tab/window to the foreground.
 }
 
@@ -96,6 +97,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
       refresh = false,
       tabId,
       windowId,
+      newTab = false,
     } = args;
     const background = this.resolveBackground(args.background);
     const url = typeof rawUrl === 'string' ? normalizeNavigateUrl(rawUrl) : rawUrl;
@@ -273,7 +275,8 @@ class NavigateTool extends BaseBrowserToolExecutor {
       for (const t of candidateTabs) {
         // A session only reuses its own tab: another session's tab (also in the MCP group) is not ours.
         // newWindow/size from a session always opens a new window, never reuses a tab.
-        if (sid && (newWindow || typeof width === 'number' || typeof height === 'number')) continue;
+        if (sid && (newWindow || newTab || typeof width === 'number' || typeof height === 'number'))
+          continue;
         if (t.id === agentTab?.id || (!sid && (await isAgentGroupTab(t)))) ownCandidates.push(t);
       }
       const existingTab = explicitTab || pickBestMatch(url, ownCandidates);
@@ -331,6 +334,16 @@ class NavigateTool extends BaseBrowserToolExecutor {
             focused: background === false,
           });
           message = 'Opened URL in a new window of the session (MCP group)';
+        } else if (
+          newTab ||
+          (typeof windowId === 'number' && (await windowOwner(windowId)) === sid)
+        ) {
+          // An extra tab in one of the session's own windows (the given windowId, else its latest);
+          // the tabs it already has keep their URL. The new tab is the one in front.
+          target = await openSessionTab(url, sid, {
+            windowId: typeof windowId === 'number' ? windowId : undefined,
+          });
+          message = "Opened URL in a new tab of the session's own window (MCP group)";
         } else if (agentTab?.id !== undefined && (await isAgentGroupTab(agentTab))) {
           await chrome.tabs.update(agentTab.id, { url });
           target = await chrome.tabs.get(agentTab.id);

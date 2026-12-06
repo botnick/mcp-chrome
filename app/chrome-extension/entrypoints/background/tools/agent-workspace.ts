@@ -348,6 +348,8 @@ export interface SessionWindowOptions {
   height?: number;
   /** Focus the new window (default: not focused). */
   focused?: boolean;
+  /** Open the tab in this window when it is one of the session's own windows. */
+  windowId?: number;
 }
 
 async function openSessionTabNow(
@@ -358,7 +360,11 @@ async function openSessionTabNow(
   const state = await loadState();
   // The most recent window of the session that still exists.
   let own: chrome.windows.Window | null = null;
-  for (const id of [...(state.sessions?.[sessionId]?.windowIds ?? [])].reverse()) {
+  const ownIds = state.sessions?.[sessionId]?.windowIds ?? [];
+  if (typeof opts.windowId === 'number' && ownIds.includes(opts.windowId)) {
+    own = await getWindow(opts.windowId);
+  }
+  for (const id of own ? [] : [...ownIds].reverse()) {
     own = await getWindow(id);
     if (own) break;
   }

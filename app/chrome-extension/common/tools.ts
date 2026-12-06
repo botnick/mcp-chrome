@@ -40,11 +40,19 @@ export interface ToolSchema extends Tool {
   name: ToolName;
 }
 
+/**
+ * Shared wording for the optional tabId of the tools that act on one tab. An MCP session (HTTP
+ * clients) never touches a tab it did not open or name; without a session (stdio) the older
+ * shared "MCP group" behaviour applies.
+ */
+const TAB_ID_DESC =
+  'Target tab ID (numeric strings accepted). Default: this MCP session\'s own current tab (the one it last opened or addressed, while it is still open); with none the call fails, so call chrome_navigate first. Without an MCP session (stdio) the default is the active tab of the "MCP" tab group, else the last tab the agent worked in, else the active tab. The result reports the tabId used; pass it explicitly. A closed/unknown tabId is an error, never a silent fallback.';
+
 export const TOOL_SCHEMAS: ToolSchema[] = [
   {
     name: TOOL_NAMES.BROWSER.GET_WINDOWS_AND_TABS,
     description:
-      'Get all currently open browser windows and tabs. The agent works in its own background tabs inside a tab group titled "MCP" (opened by chrome_navigate) so the user can keep using the browser; address tabs by tabId.',
+      'Get all currently open browser windows and tabs, including the user\'s. An MCP session works in windows of its own (opened unfocused by chrome_navigate, tabs in a tab group titled "MCP"), so the user can keep using the browser; address tabs by tabId and only act on the ones your session opened.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -73,8 +81,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
       },
       required: [],
@@ -96,8 +103,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
       },
       required: [],
@@ -117,8 +123,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
       },
       required: [],
@@ -153,8 +158,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used; pass it explicitly next time. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
         windowId: {
           type: 'number',
@@ -173,8 +177,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       properties: {
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used; pass it explicitly next time. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
         background: {
           type: 'boolean',
@@ -297,48 +300,54 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   {
     name: TOOL_NAMES.BROWSER.NAVIGATE,
     description:
-      'Navigate to a URL, refresh a tab, or go back/forward. Without tabId the agent works in its OWN background tab inside a tab group titled "MCP" (created on demand in the last-focused window, never activated, window never focused), so the user can keep working; reuses that tab on later calls. Returns the tabId — pass it to other tools. Bare hosts get a scheme (example.com -> https://, localhost/IPs -> http://).',
+      'Navigate to a URL, refresh a tab, or go back/forward. An MCP session works in windows of its own: the first call opens an unfocused window (tab in a group titled "MCP"), later calls without tabId navigate the session\'s current tab. newWindow/width/height open another window of the session; newTab (or windowId of one of its own windows) opens an extra tab in it and leaves the other tabs untouched. A session never navigates a tab it did not open unless you pass that tabId. Returns tabId and windowId — pass tabId to other tools. Bare hosts get a scheme (example.com -> https://, localhost/IPs -> http://). Without an MCP session (stdio) the older shared behaviour applies: a background tab in the "MCP" group of the last-focused window.',
     inputSchema: {
       type: 'object',
       properties: {
         url: {
           type: 'string',
           description:
-            'URL to navigate to. Special values: "back" or "forward" to navigate browser history in the target tab.',
+            'URL to navigate to. Special values: "back" or "forward" to move in the target tab\'s history (an error when there is no such page).',
         },
         newWindow: {
           type: 'boolean',
-          description: 'Create a new window to navigate to the URL or not. Defaults to false',
+          description:
+            'Open the URL in another window of this session (unfocused unless background:false). Defaults to false',
         },
         tabId: {
           type: 'number',
           description:
-            "Navigate/refresh/back/forward this tab (it becomes the agent's current tab). A closed/unknown tabId is an error.",
+            "Navigate/refresh/back/forward this tab (it becomes the session's current tab). A closed/unknown tabId is an error.",
         },
         windowId: {
           type: 'number',
           description:
-            'Open the new tab in this window (outside the MCP group), or pick its active tab for refresh/back/forward when tabId is omitted.',
+            "Session: open the new tab in this window when it is one of the session's own windows (else ignored). Without a session (stdio): open the tab in this window, outside the MCP group, or pick its active tab for refresh/back/forward when tabId is omitted.",
+        },
+        newTab: {
+          type: 'boolean',
+          description:
+            "Session only: open the URL in an extra tab of the session's own window (windowId, else its latest) and make it the session's current tab, instead of navigating the current one. The other tabs keep their URL. Defaults to false",
         },
         background: {
           type: 'boolean',
           description:
-            'Default true: never activate the tab or focus the window. Pass false only when the user should see the page in front.',
+            "Default true: do not focus the window or activate the tab. A session's own tab is always the active tab of its own window, so it renders either way. Pass false to also focus the window (only when the user should see it).",
         },
         width: {
           type: 'number',
           description:
-            'Window width in pixels (default: 1280). When width or height is provided, a new window will be created.',
+            'Window width in pixels (default: 1280). When width or height is provided, a new window is created.',
         },
         height: {
           type: 'number',
           description:
-            'Window height in pixels (default: 720). When width or height is provided, a new window will be created.',
+            'Window height in pixels (default: 720). When width or height is provided, a new window is created.',
         },
         refresh: {
           type: 'boolean',
           description:
-            "Reload the target tab (tabId, else the agent's tab) instead of navigating. When true, url is ignored. Defaults to false",
+            "Reload the target tab (tabId, else the session's current tab) instead of navigating. When true, url is ignored. Defaults to false",
         },
       },
       required: [],
@@ -347,7 +356,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   {
     name: TOOL_NAMES.BROWSER.SCREENSHOT,
     description:
-      'Take a screenshot and return it as an image (no download, no dialog). Default is the visible viewport of the target tab, fitted within 1280x1280 and ~1.15 MP so its pixel coordinates can be used directly with chrome_computer. Works on background tabs without activating them (via the debugger; Chrome shows its "being debugged" bar briefly). fullPage/selector captures are for reading only and are scaled to <=1280 wide, <=8000 tall and <~4 MB. Prefer chrome_read_page when you only need text/structure.',
+      'Take a screenshot and return it as an image (no download, no dialog). Default is the visible viewport of the target tab, fitted within 1280x1280 and ~1.15 MP so its pixel coordinates can be used directly with chrome_computer. The active tab of its window is captured without the debugger; any other tab is captured through the debugger without activating it (Chrome shows its "being debugged" bar briefly). Concurrent shots from several sessions are queued (Chrome allows two captures per second); the answer\'s timing field says where the time went. fullPage/selector captures are for reading only and are scaled to <=1280 wide, <=8000 tall and <~4 MB. Prefer chrome_read_page when you only need text/structure.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -355,8 +364,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         selector: { type: 'string', description: 'CSS selector for element to screenshot' },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
         windowId: {
           type: 'number',
@@ -398,7 +406,8 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: TOOL_NAMES.BROWSER.CLOSE_TABS,
-    description: 'Close one or more browser tabs',
+    description:
+      'Close browser tabs. tabIds: those tabs, whoever opened them (never the last normal window: Chrome would exit and the bridge with it). url: only tabs your session opened whose URL matches (without a session, tabs in an "MCP" group). Neither: your session\'s current tab, then it falls back to the latest tab the session opened that is still open. Close the tabs you opened when you are done.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -406,11 +415,12 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
           type: 'array',
           items: { type: 'number' },
           description:
-            'Array of tab IDs to close. If neither tabIds nor url is given, closes the agent\'s own tab in the "MCP" group (never the user\'s tab); errors if there is none. Unknown ids are reported as an error.',
+            "Array of tab IDs to close (any tab; closing a tab you did not open is on you). If neither tabIds nor url is given, closes the session's current tab; errors if there is none. Unknown ids are reported as an error. A call that would close the last normal window is refused.",
         },
         url: {
           type: 'string',
-          description: 'Close tabs matching this URL. Can be used instead of tabIds.',
+          description:
+            "Close this session's own tabs matching this URL (origin and path; the query is ignored). Tabs of other sessions and the user's tabs are never matched. Can be used instead of tabIds.",
         },
       },
       required: [],
@@ -446,8 +456,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used; pass it explicitly next time. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
         background: {
           type: 'boolean',
@@ -476,7 +485,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   {
     name: TOOL_NAMES.BROWSER.NETWORK_REQUEST,
     description:
-      "Send a network request from the browser with cookies and other browser context of the target tab (default: the agent's tab).",
+      "Send a network request from the browser with cookies and other browser context of the target tab (default: the session's current tab).",
     inputSchema: {
       type: 'object',
       properties: {
@@ -502,8 +511,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
         formData: {
           type: 'object',
@@ -534,12 +542,11 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         url: {
           type: 'string',
           description:
-            'URL to capture network requests from. For action="start". Opens it in a background tab in the "MCP" group unless already open. If omitted, captures tabId / the agent\'s tab.',
+            'URL to capture network requests from. For action="start". Opens it in the session\'s own window unless the session already has it open. If omitted, captures tabId / the session\'s current tab.',
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
         maxRequests: {
           type: 'number',
@@ -697,8 +704,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used; pass it explicitly next time. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
         timeoutMs: {
           type: 'number',
@@ -771,8 +777,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used; pass it explicitly next time. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
         windowId: {
           type: 'number',
@@ -813,8 +818,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used; pass it explicitly next time. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
         windowId: {
           type: 'number',
@@ -869,8 +873,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used; pass it explicitly next time. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
         windowId: {
           type: 'number',
@@ -907,8 +910,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used; pass it explicitly next time. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
         windowId: {
           type: 'number',
@@ -936,8 +938,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used; pass it explicitly next time. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
         windowId: {
           type: 'number',
@@ -946,7 +947,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         background: {
           type: 'boolean',
           description:
-            'When url opens a new tab: keep it in the background (MCP group). Default: true',
+            "When url has to be opened: keep it unfocused (tab in the session's own window, MCP group). Default: true",
         },
         includeExceptions: {
           type: 'boolean',
@@ -1016,8 +1017,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
       properties: {
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used; pass it explicitly next time. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
         windowId: {
           type: 'number',
@@ -1090,8 +1090,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         },
         tabId: {
           type: 'number',
-          description:
-            'Target tab ID (numeric strings accepted). Default: the agent\'s own tab (the active tab of the "MCP" tab group, else the last tab it worked in, else the current active tab). The result reports the tabId used; pass it explicitly next time. A closed/unknown tabId is an error, never a silent fallback.',
+          description: TAB_ID_DESC,
         },
       },
       required: ['action'],
