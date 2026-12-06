@@ -15,6 +15,48 @@ import {
 } from '../agent-workspace';
 
 /**
+ * Move one step in a tab's history. chrome.tabs.goBack/goForward can answer "Cannot find a next
+ * page in history" for a tab that does have history (seen on tabs the extension navigated), so on
+ * that error the page itself is asked (history.go) and the move is confirmed by the tab's URL or
+ * history position changing. Returns false when there is genuinely nowhere to go.
+ */
+async function goInHistory(tabId: number, delta: 1 | -1): Promise<boolean> {
+  try {
+    await (delta === 1 ? chrome.tabs.goForward(tabId) : chrome.tabs.goBack(tabId));
+    return true;
+  } catch (e) {
+    console.warn(
+      `chrome.tabs.${delta === 1 ? 'goForward' : 'goBack'} failed, using history.go:`,
+      e,
+    );
+  }
+  const probe = async () =>
+    (
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: () => `${location.href}|${history.length}`,
+      })
+    )[0]?.result as string | undefined;
+  const before = await probe();
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    world: 'MAIN',
+    func: (d: number) => history.go(d),
+    args: [delta],
+  });
+  for (let i = 0; i < 15; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    try {
+      if ((await probe()) !== before) return true;
+    } catch {
+      return true; // the page is navigating: the old document is gone
+    }
+  }
+  return false;
+}
+
+/**
  * chrome.tabs.query with match patterns. One invalid pattern makes the whole query throw,
  * so retry pattern by pattern, and as a last resort compare hosts manually.
  */
@@ -160,13 +202,13 @@ class NavigateTool extends BaseBrowserToolExecutor {
           focusWindow: background !== true,
         });
 
-        if (url === 'forward') {
-          await chrome.tabs.goForward(targetTab.id);
-          console.log(`Navigated forward in tab ID: ${targetTab.id}`);
-        } else {
-          await chrome.tabs.goBack(targetTab.id);
-          console.log(`Navigated back in tab ID: ${targetTab.id}`);
+        const moved = await goInHistory(targetTab.id, url === 'forward' ? 1 : -1);
+        if (!moved) {
+          return createErrorResponse(
+            `No ${url === 'forward' ? 'next' : 'previous'} page in this tab's history (tab ${targetTab.id}).`,
+          );
         }
+        console.log(`Navigated ${url} in tab ID: ${targetTab.id}`);
 
         const updatedTab = await chrome.tabs.get(targetTab.id);
 
