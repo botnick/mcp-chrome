@@ -1,6 +1,6 @@
 [package]
 name = "mcp-chrome"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.82"
 description = "mcp-chrome local server: MCP over HTTP + Chrome native-messaging bridge, one small binary"
