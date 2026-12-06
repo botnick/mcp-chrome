@@ -1,6 +1,8 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from '@/common/tools';
+import { sessionOf } from '../agent-workspace';
+import { markReported, reportedIds } from './download-reported';
 
 interface HandleDownloadParams {
   filenameContains?: string;
@@ -10,35 +12,6 @@ interface HandleDownloadParams {
 }
 
 const DEFAULT_SINCE_MS = 60000;
-
-/**
- * Finished downloads (complete or interrupted) this tool already reported. The search for downloads
- * that finished before the call skips them, so a call made before the next click (the flow that
- * always worked) waits for the new download instead of returning the previous one again. Kept in
- * storage.session because the service worker may sleep between two calls.
- */
-const REPORTED_KEY = 'mcpReportedDownloads';
-const MAX_REPORTED = 200;
-
-async function reportedIds(): Promise<Set<number>> {
-  try {
-    const got = await chrome.storage.session.get(REPORTED_KEY);
-    const ids = got?.[REPORTED_KEY];
-    return new Set(Array.isArray(ids) ? (ids as number[]) : []);
-  } catch {
-    return new Set();
-  }
-}
-
-async function markReported(id: number): Promise<void> {
-  try {
-    const ids = [...(await reportedIds())].filter((x) => x !== id);
-    ids.push(id);
-    await chrome.storage.session.set({ [REPORTED_KEY]: ids.slice(-MAX_REPORTED) });
-  } catch {
-    // storage unavailable: the next call may report this download again
-  }
-}
 
 /**
  * Tool: wait for a download and return info
@@ -62,6 +35,7 @@ class HandleDownloadTool extends BaseBrowserToolExecutor {
         waitForComplete,
         timeoutMs,
         sinceMs,
+        sessionId: sessionOf(args),
       });
       return {
         content: [{ type: 'text', text: JSON.stringify({ success: true, download: result }) }],
@@ -78,8 +52,9 @@ async function waitForDownload(opts: {
   waitForComplete: boolean;
   timeoutMs: number;
   sinceMs: number;
+  sessionId?: string; // the list of downloads already reported is kept per session
 }) {
-  const { filenameContains, waitForComplete, timeoutMs, sinceMs } = opts;
+  const { filenameContains, waitForComplete, timeoutMs, sinceMs, sessionId } = opts;
   return new Promise<any>((resolve, reject) => {
     let timer: any = null;
     let tracked: number | undefined; // the download we are waiting on, so only its failure ends the wait
@@ -109,7 +84,7 @@ async function waitForDownload(opts: {
         const [found] = await chrome.downloads.search({ id: item.id });
         const out = found || item;
         cleanup();
-        if (out.state !== 'in_progress') await markReported(out.id);
+        if (out.state !== 'in_progress') await markReported(out.id, sessionId);
         resolve({
           id: out.id,
           filename: out.filename,
@@ -126,7 +101,7 @@ async function waitForDownload(opts: {
         return;
       } catch {
         cleanup();
-        if (item.state && item.state !== 'in_progress') await markReported(item.id);
+        if (item.state && item.state !== 'in_progress') await markReported(item.id, sessionId);
         resolve({
           id: item.id,
           filename: item.filename,
@@ -157,7 +132,7 @@ async function waitForDownload(opts: {
             if (!matches(item)) return;
             if (waitForComplete && item.state === 'complete') fulfill(item);
             else if (item.state === 'interrupted' && item.id === tracked) {
-              void markReported(item.id);
+              void markReported(item.id, sessionId);
               onError(
                 new Error(
                   `Download ${item.id} was interrupted (${item.error || 'unknown reason'})`,
@@ -173,11 +148,11 @@ async function waitForDownload(opts: {
     timer = setTimeout(() => onError(new Error('Download wait timed out')), timeoutMs);
     // Downloads that are already running or finished: a click that finished before this call (a download
     // usually completes within a second) must still be found. The newest match wins; a finished one
-    // this tool already reported is skipped (see REPORTED_KEY).
+    // this session already reported is skipped (see download-reported.ts).
     const query: chrome.downloads.DownloadQuery = { orderBy: ['-startTime'] };
     if (sinceMs > 0) query.startedAfter = new Date(Date.now() - sinceMs).toISOString();
     else if (waitForComplete) query.state = 'in_progress';
-    Promise.all([chrome.downloads.search(query), reportedIds()])
+    Promise.all([chrome.downloads.search(query), reportedIds(sessionId)])
       .then(([arr, reported]) => {
         const hit = (arr || []).find(
           (d) =>
@@ -189,7 +164,7 @@ async function waitForDownload(opts: {
         if (!waitForComplete) return void fulfill(hit, hit.state === 'complete');
         if (hit.state === 'complete') return void fulfill(hit, true);
         if (hit.state === 'interrupted') {
-          void markReported(hit.id);
+          void markReported(hit.id, sessionId);
           return onError(
             new Error(`Download ${hit.id} was interrupted (${hit.error || 'unknown reason'})`),
           );

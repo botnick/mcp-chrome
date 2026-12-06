@@ -6,6 +6,13 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ## [Unreleased]
 
+### Fixed
+
+- `chrome_handle_download` remembered the downloads it had already reported for the whole extension, so a
+  second session asking for a file the first session had been given waited until the timeout. The list is
+  now kept per session (a call without a session keeps the shared list), with the same limit per list,
+  and a session's list is dropped when the session ends.
+
 ## [0.3.1] - 2026-12-06
 
 Upgrade the server binary and the extension together. With a 0.3.0 server, the in-page upload of

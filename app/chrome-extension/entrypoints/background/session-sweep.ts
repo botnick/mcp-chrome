@@ -16,6 +16,7 @@
  * Nothing is swept before the first `sessions_alive` of the connection (an old server never sends
  * it). Timers are chrome.alarms, so they survive the service worker sleeping.
  */
+import { forgetReported, pruneReported } from './tools/browser/download-reported';
 import {
   adoptTab,
   forgetSession,
@@ -116,6 +117,7 @@ export async function onSessionClosed(sessionId: unknown): Promise<void> {
     const st = await load();
     for (const id of closed) delete st.marks?.[String(id)];
     st.alive = (st.alive ?? []).filter((s) => s !== sessionId);
+    await forgetReported(sessionId);
     await save(st);
   } catch (e) {
     console.warn('[SessionSweep] session_closed failed', e);
@@ -130,6 +132,7 @@ export async function onSessionsAlive(sessionIds: unknown, graceSecs?: unknown):
     const alive = new Set(sessionIds.filter((s): s is string => typeof s === 'string'));
     st.seen = true;
     st.alive = [...alive];
+    await pruneReported(alive);
     if (typeof graceSecs === 'number' && graceSecs > 0) st.graceMs = graceSecs * 1000;
     const marks = (st.marks ??= {});
     const now = Date.now();
