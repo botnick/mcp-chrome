@@ -21,6 +21,12 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
   (a window manager can refuse focus to an app that does not hold it). The answer now carries
   `tabActive` and `windowFocused` as Chrome reports them, and the message says what happened: focus
   granted, refused, or not requested (no `windowId`). The call still succeeds when the tab is active.
+- `chrome_handle_download` timed out when the file had already finished downloading before the call
+  (a download usually completes within a second of the click). It now also looks at downloads that
+  started within `sinceMs` (default 60000, 0 = only ones still running or started later), newest
+  match first: a finished one is returned at once with `alreadyFinished: true`, a running one is
+  waited for, an interrupted one is an error that says so. A finished download the tool already
+  reported is not returned again, so calling it before the next click still waits for the new file.
 
 ## [0.3.0] - 2026-12-06
 
