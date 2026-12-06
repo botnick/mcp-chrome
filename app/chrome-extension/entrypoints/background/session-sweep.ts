@@ -16,6 +16,7 @@
  * Nothing is swept before the first `sessions_alive` of the connection (an old server never sends
  * it). Timers are chrome.alarms, so they survive the service worker sleeping.
  */
+import { forgetReported, pruneReported } from './tools/browser/download-reported';
 import {
   adoptTab,
   forgetSession,
@@ -24,6 +25,7 @@ import {
   resetForBrowserStart,
   sessionOpenedTabs,
   tabOwner,
+  sessionLastUsed,
 } from './tools/agent-workspace';
 
 const STORAGE_KEY = 'mcpSessionSweep';
@@ -37,6 +39,8 @@ interface SweepState {
   /** The restored-group check ran once for this browser run (storage.session starts empty with the browser). */
   booted?: boolean;
   alive?: string[];
+  /** When the last `sessions_alive` list arrived (ms). */
+  aliveAt?: number;
   graceMs?: number;
   /** tabId -> when it became an orphan (ms). */
   marks?: Record<string, number>;
@@ -116,6 +120,7 @@ export async function onSessionClosed(sessionId: unknown): Promise<void> {
     const st = await load();
     for (const id of closed) delete st.marks?.[String(id)];
     st.alive = (st.alive ?? []).filter((s) => s !== sessionId);
+    await forgetReported(sessionId);
     await save(st);
   } catch (e) {
     console.warn('[SessionSweep] session_closed failed', e);
@@ -130,6 +135,8 @@ export async function onSessionsAlive(sessionIds: unknown, graceSecs?: unknown):
     const alive = new Set(sessionIds.filter((s): s is string => typeof s === 'string'));
     st.seen = true;
     st.alive = [...alive];
+    await pruneReported(alive);
+    st.aliveAt = Date.now();
     if (typeof graceSecs === 'number' && graceSecs > 0) st.graceMs = graceSecs * 1000;
     const marks = (st.marks ??= {});
     const now = Date.now();
@@ -188,8 +195,14 @@ export async function claimIfOrphan(sessionId: string, tabId: number): Promise<v
     const key = String(tabId);
     const marked = st.marks?.[key] !== undefined;
     const owner = await tabOwner(tabId);
+    // "Not in the live list" only means dead for a session that was already around when the list was
+    // made: one that started after it (the list comes every 30 s) is alive, whatever the list says.
     const ownerDead =
-      !!owner && owner !== sessionId && st.seen === true && !(st.alive ?? []).includes(owner);
+      !!owner &&
+      owner !== sessionId &&
+      st.seen === true &&
+      !(st.alive ?? []).includes(owner) &&
+      ((await sessionLastUsed(owner)) ?? 0) < (st.aliveAt ?? 0);
     if (!marked && !ownerDead) return;
     await adoptTab(sessionId, tabId);
     if (st.marks) delete st.marks[key];
