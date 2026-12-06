@@ -17,6 +17,10 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
   how pages hide controls until hover (the remove button of an attachment, for example). They are
   laid out and clickable, so interactive ones are now listed, marked `opacity=0`. Non-interactive
   elements with opacity 0 are still skipped.
+- `chrome_switch_tab` always answered "Successfully switched" even when the window did not get focus
+  (a window manager can refuse focus to an app that does not hold it). The answer now carries
+  `tabActive` and `windowFocused` as Chrome reports them, and the message says what happened: focus
+  granted, refused, or not requested (no `windowId`). The call still succeeds when the tab is active.
 
 ## [0.3.0] - 2026-12-06
 
