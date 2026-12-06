@@ -6,6 +6,17 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ## [Unreleased]
 
+### Fixed
+
+- `chrome_click_element` with a `ref` answered "clicked successfully" when the page had re-rendered the
+  element after `chrome_read_page` (a framework replaces the node; the ref still pointed at the old,
+  detached one, so the click did nothing). A ref whose element is no longer in the page is now an
+  error that says to call `chrome_read_page` again, and the dead ref is dropped; the same check
+  applies to `chrome_fill_or_select`, hover and focus by ref, and `chrome_computer` click / hover by ref
+  report it instead of a generic "failed to resolve". After scrolling, an element with no size,
+  `display: none` or `visibility: hidden` is reported as not rendered, and `isVisible` in the answer is
+  measured. `opacity: 0` and `pointer-events: none` are still clicked.
+
 ## [0.3.1] - 2026-12-06
 
 Upgrade the server binary and the extension together. With a 0.3.0 server, the in-page upload of

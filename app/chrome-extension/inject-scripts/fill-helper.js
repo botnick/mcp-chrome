@@ -11,23 +11,43 @@ if (window.__FILL_HELPER_INITIALIZED__) {
    * @param {string} value - Value to fill into the element
    * @returns {Promise<Object>} - Result of the fill operation
    */
+  // Resolve a ref from chrome_read_page. A ref whose element the page has since removed (a re-render builds
+  // a new node) still derefs, but acting on it does nothing: say so instead.
+  function resolveRefElement(ref) {
+    let el = null;
+    try {
+      const map = window.__claudeElementMap;
+      const weak = map && map[ref];
+      el = weak && typeof weak.deref === 'function' ? weak.deref() : null;
+    } catch (e) {
+      // ignore
+    }
+    if (!el || !(el instanceof Element)) {
+      return {
+        error: `Element ref "${ref}" not found. Please call chrome_read_page first and ensure the ref is still valid.`,
+      };
+    }
+    if (!el.isConnected) {
+      try {
+        delete window.__claudeElementMap[ref];
+      } catch (e) {
+        // ignore
+      }
+      return {
+        error: `Element ref "${ref}" is no longer in the page (the page re-rendered it). Call chrome_read_page again to get a fresh ref.`,
+      };
+    }
+    return { el };
+  }
+
   async function fillElement(selector, value, ref = null) {
     try {
       // Find the element
       let element = null;
       if (ref && typeof ref === 'string') {
-        try {
-          const map = window.__claudeElementMap;
-          const weak = map && map[ref];
-          element = weak && typeof weak.deref === 'function' ? weak.deref() : null;
-        } catch (e) {
-          // ignore
-        }
-        if (!element || !(element instanceof Element)) {
-          return {
-            error: `Element ref "${ref}" not found. Please call chrome_read_page first and ensure the ref is still valid.`,
-          };
-        }
+        const resolved = resolveRefElement(ref);
+        if (resolved.error) return { error: resolved.error };
+        element = resolved.el;
       } else {
         element = document.querySelector(selector);
       }

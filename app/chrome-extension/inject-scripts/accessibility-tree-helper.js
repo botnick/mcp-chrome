@@ -706,7 +706,9 @@
   function resolveRef(ref) {
     const map = window.__claudeElementMap || {};
     const weak = map[ref];
-    return weak && typeof weak.deref === 'function' ? weak.deref() : null;
+    const el = weak && typeof weak.deref === 'function' ? weak.deref() : null;
+    // an element the page removed (re-rendered) is as good as gone
+    return el && el.isConnected ? el : null;
   }
 
   function dispatchHoverEvents(el) {
@@ -1514,6 +1516,13 @@
             sendResponse({ success: false, error: `ref "${ref}" not found or expired` });
             return true;
           }
+          if (!el.isConnected) {
+            sendResponse({
+              success: false,
+              error: `Element ref "${ref}" is no longer in the page (the page re-rendered it). Call chrome_read_page again to get a fresh ref.`,
+            });
+            return true;
+          }
           const rect = /** @type {HTMLElement} */ (el).getBoundingClientRect();
           sendResponse({
             success: true,
@@ -1605,6 +1614,13 @@
             sendResponse({ success: false, error: `ref "${ref}" not found or expired` });
             return true;
           }
+          if (!el.isConnected) {
+            sendResponse({
+              success: false,
+              error: `Element ref "${ref}" is no longer in the page (the page re-rendered it). Call chrome_read_page again to get a fresh ref.`,
+            });
+            return true;
+          }
           // Verify fingerprint: parse stored fingerprint and compare with current element
           const parts = fingerprint.split('|');
           const storedTag = parts[0] || 'unknown';
@@ -1639,6 +1655,13 @@
           const el = weak && typeof weak.deref === 'function' ? weak.deref() : null;
           if (!el || !(el instanceof Element)) {
             sendResponse({ success: false, error: `ref "${ref}" not found or expired` });
+            return true;
+          }
+          if (!el.isConnected) {
+            sendResponse({
+              success: false,
+              error: `Element ref "${ref}" is no longer in the page (the page re-rendered it). Call chrome_read_page again to get a fresh ref.`,
+            });
             return true;
           }
           try {
