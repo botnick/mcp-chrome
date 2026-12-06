@@ -61,8 +61,10 @@ share one Chrome without driving each other's tabs:
   navigating yours.
 - `chrome_navigate` takes `newWindow` (another window of the same session), `newTab` (an extra tab in
   the session's own window, other tabs untouched) and `width`/`height`.
-- A session never navigates a tab it did not open, and never touches another session's tab, unless it
-  names that tab by `tabId`.
+- A session never loads a URL in a tab it did not open, and never touches another session's tab, unless
+  it names that tab by `tabId`. `refresh` and `back`/`forward` without `tabId` follow the rule above
+  (before the session's first tab: the tab you are looking at); once the session's own tabs are all
+  closed they fail instead of falling back to yours.
   `chrome_close_tabs` with `url` closes only the session's own tabs.
 - When a session ends (DELETE, idle expiry, eviction) the server tells the extension and the tabs it
   opened are closed. After a server restart, tabs of sessions that no longer exist are closed after

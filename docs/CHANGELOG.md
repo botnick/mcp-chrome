@@ -8,6 +8,11 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ### Fixed
 
+- `chrome_navigate` with `refresh: true`, or `url: "back"` / `"forward"`, and no `tabId` / `windowId`,
+  from a session whose own tabs had all been closed, reloaded or moved back in the tab the user was
+  looking at. It now fails with an error and leaves that tab alone. A session that has not had a tab
+  yet still acts on the tab the user is looking at ("refresh this page"), as before; with `tabId` or
+  `windowId`, or while the session has a tab, nothing changes.
 - `chrome_handle_download` timed out when the file had already finished downloading before the call
   (a download usually completes within a second of the click). It now also looks at downloads that
   started within `sinceMs` (default 60000, 0 = only ones still running or started later), newest
