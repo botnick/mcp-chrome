@@ -15,7 +15,10 @@
  *   - a call without tabId uses that session's tab; until the session has one, the tab the
  *     user is looking at (as before sessions), but never another session's tab or an unowned
  *     "MCP" group tab — then the tool fails with NO_SESSION_TAB_MESSAGE;
- *   - chrome_navigate without tabId never navigates the user's tab: it opens the session's own;
+ *   - chrome_navigate with a url and no tabId never loads it in the user's tab: it opens the
+ *     session's own. refresh / back / forward without tabId follow the rule above, except that
+ *     a session whose tabs were all closed fails (NO_SESSION_NAV_TAB_MESSAGE) instead of
+ *     falling back to the user's tab;
  *   - an explicit tabId still works for any tab (clients can hand tabs to each other);
  *   - a session works in a window of its own, opened unfocused the first time it needs a
  *     tab: its tab is the active tab of that window, so it renders whatever the human does
@@ -38,9 +41,9 @@ const STORAGE_KEY = 'mcpAgentWorkspace';
 export const NO_SESSION_TAB_MESSAGE =
   'No tab for this session yet, and the tab in front belongs to another session: call chrome_navigate first or pass tabId (see get_windows_and_tabs).';
 
-/** Error text for refresh / back / forward from a session that has no tab of its own yet. */
+/** Error text for refresh / back / forward from a session whose own tabs have all been closed. */
 export const NO_SESSION_NAV_TAB_MESSAGE =
-  'This session has no tab of its own to refresh or move in history: call chrome_navigate with a url first, or pass tabId (see get_windows_and_tabs).';
+  "The tabs this session worked in are closed, so it has none to refresh or move in history (the user's tab is left alone): call chrome_navigate with a url, or pass tabId (see get_windows_and_tabs).";
 
 /** Sessions kept in storage; the oldest-used are forgotten first (their tabs are left alone). */
 export const MAX_SESSIONS = 256;
@@ -225,6 +228,15 @@ export async function setAgentTab(tabId: number, sessionId?: string): Promise<vo
   await mutate((st) => {
     st.agentTabId = tabId;
   });
+}
+
+/**
+ * Has the session ever had a tab (one it opened, or one it named by tabId)? Its record outlives
+ * those tabs being closed, so this tells a session that has not started yet from one whose tabs
+ * the user closed.
+ */
+export async function sessionHadTab(sessionId: string): Promise<boolean> {
+  return !!(await loadState()).sessions?.[sessionId];
 }
 
 /** The session's own tab if it still exists; never anything else. */

@@ -10,6 +10,7 @@ import {
   isAgentGroupTab,
   openAgentTab,
   openSessionTab,
+  sessionHadTab,
   sessionOf,
   setAgentTab,
   windowOwner,
@@ -170,8 +171,10 @@ class NavigateTool extends BaseBrowserToolExecutor {
   }
 
   /**
-   * Tab for refresh / back / forward. A session that names no tab (no tabId, no windowId) only
-   * ever acts on a tab of its own, never on the tab the user happens to be looking at.
+   * Tab for refresh / back / forward when the call may name none (no tabId, no windowId).
+   * A session that has a tab acts on it. A session that never had one acts on the tab the user
+   * is looking at, as before sessions existed ("refresh this page"). A session whose tabs were
+   * all closed fails instead: it meant its own tab, and must not reload or move the user's.
    */
   private async resolveNavTab(
     args: NavigateToolParams,
@@ -179,8 +182,8 @@ class NavigateTool extends BaseBrowserToolExecutor {
   ): Promise<chrome.tabs.Tab> {
     if (sid && args.tabId === undefined && args.windowId === undefined) {
       const own = await getAgentTab(sid);
-      if (!own) throw new Error(NO_SESSION_NAV_TAB_MESSAGE);
-      return own;
+      if (own) return own;
+      if (await sessionHadTab(sid)) throw new Error(NO_SESSION_NAV_TAB_MESSAGE);
     }
     return this.resolveTab(args);
   }
