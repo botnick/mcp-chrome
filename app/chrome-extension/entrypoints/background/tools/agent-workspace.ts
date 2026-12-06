@@ -38,6 +38,10 @@ const STORAGE_KEY = 'mcpAgentWorkspace';
 export const NO_SESSION_TAB_MESSAGE =
   'No tab for this session yet, and the tab in front belongs to another session: call chrome_navigate first or pass tabId (see get_windows_and_tabs).';
 
+/** Error text for refresh / back / forward from a session that has no tab of its own yet. */
+export const NO_SESSION_NAV_TAB_MESSAGE =
+  'This session has no tab of its own to refresh or move in history: call chrome_navigate with a url first, or pass tabId (see get_windows_and_tabs).';
+
 /** Sessions kept in storage; the oldest-used are forgotten first (their tabs are left alone). */
 export const MAX_SESSIONS = 256;
 

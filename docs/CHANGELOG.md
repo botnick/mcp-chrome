@@ -6,6 +6,13 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ## [Unreleased]
 
+### Fixed
+
+- `chrome_navigate` with `refresh: true`, or `url: "back"` / `"forward"`, from a session that has no tab
+  of its own yet and names no `tabId` / `windowId` reloaded or moved back in the tab the user was
+  looking at. It now fails with an error and leaves that tab alone; with `tabId` or `windowId`, or
+  once the session has a tab, nothing changes.
+
 ## [0.3.0] - 2026-12-06
 
 Upgrade the server binary and the extension together. Mixed versions keep working, with the 0.2.0

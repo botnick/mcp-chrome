@@ -5,6 +5,7 @@ import { captureFrameOnAction, isAutoCaptureActive } from './gif-recorder';
 import { buildUrlPatterns, normalizeNavigateUrl } from '../tool-guards';
 import {
   getAgentTab,
+  NO_SESSION_NAV_TAB_MESSAGE,
   agentOwnedTabs,
   isAgentGroupTab,
   openAgentTab,
@@ -168,6 +169,22 @@ class NavigateTool extends BaseBrowserToolExecutor {
     }
   }
 
+  /**
+   * Tab for refresh / back / forward. A session that names no tab (no tabId, no windowId) only
+   * ever acts on a tab of its own, never on the tab the user happens to be looking at.
+   */
+  private async resolveNavTab(
+    args: NavigateToolParams,
+    sid: string | undefined,
+  ): Promise<chrome.tabs.Tab> {
+    if (sid && args.tabId === undefined && args.windowId === undefined) {
+      const own = await getAgentTab(sid);
+      if (!own) throw new Error(NO_SESSION_NAV_TAB_MESSAGE);
+      return own;
+    }
+    return this.resolveTab(args);
+  }
+
   async execute(args: NavigateToolParams): Promise<ToolResult> {
     const {
       newWindow = false,
@@ -193,7 +210,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
       // Handle refresh option first
       if (refresh) {
         console.log('Refreshing current active tab');
-        const targetTab = await this.resolveTab(args);
+        const targetTab = await this.resolveNavTab(args, sid);
         if (!targetTab.id) return createErrorResponse('No target tab found to refresh');
         const beforeRefresh = { url: targetTab.url };
         await chrome.tabs.reload(targetTab.id);
@@ -230,7 +247,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
       // Handle history navigation: url="back" or url="forward"
       if (url === 'back' || url === 'forward') {
-        const targetTab = await this.resolveTab(args);
+        const targetTab = await this.resolveNavTab(args, sid);
         if (!targetTab.id) {
           return createErrorResponse('No target tab found for history navigation');
         }
