@@ -1018,7 +1018,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   {
     name: TOOL_NAMES.BROWSER.FILE_UPLOAD,
     description:
-      'Upload files to web forms with file input elements using Chrome DevTools Protocol',
+      'Upload a file to a file input (filePath, fileUrl or base64Data). Uses the debugger first; when Chrome refuses that (the extension has no access to file URLs) the bytes are put into the input from inside the page (up to 50 MB). The answer says which: method "cdp" or "datatransfer".',
     inputSchema: {
       type: 'object',
       properties: {
