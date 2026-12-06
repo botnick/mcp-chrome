@@ -36,6 +36,7 @@ import {
   type GifEnhancedRenderingConfig,
 } from './gif-auto-capture';
 import { getAgentTab, sessionOf } from '../agent-workspace';
+import { gifOwner, setGifOwner } from './gif-owner';
 
 // ============================================================================
 // Constants
@@ -618,7 +619,6 @@ function normalizePositiveInt(value: unknown, fallback: number, max?: number): n
  * The recorder (and the cached GIF) is one per extension: the session that started it owns it. Another
  * session can still read the status, but cannot stop, clear, export or add frames to it.
  */
-let gifOwner: string | undefined;
 const GIF_OWNER_MESSAGE =
   "A GIF recording (or its cached GIF) belongs to another session: only that session can stop, clear or export it. Wait until it is finished, or ask that session's user.";
 
@@ -628,7 +628,8 @@ function gifInUse(): boolean {
     recordingState?.isRecording ||
     recordingState?.isStopping ||
     autoCaptureMetadata ||
-    lastRecordedGif
+    // an expired cached GIF can no longer be exported: it does not hold the recorder
+    (lastRecordedGif && Date.now() - lastRecordedGif.createdAt <= EXPORT_CACHE_LIFETIME_MS)
   );
 }
 
@@ -637,14 +638,16 @@ class GifRecorderTool extends BaseBrowserToolExecutor {
 
   async execute(args: GifRecorderParams): Promise<ToolResult> {
     const sid = sessionOf(args);
-    const foreign = !!sid && !!gifOwner && gifOwner !== sid && gifInUse();
+    const owner = gifOwner();
+    const foreign = !!sid && !!owner && owner !== sid && gifInUse();
     if (foreign && ['stop', 'clear', 'export', 'capture'].includes(String(args.action))) {
       return createErrorResponse(GIF_OWNER_MESSAGE);
     }
     const result = await this.run(args);
     if (!result.isError) {
-      if ((args.action === 'start' || args.action === 'auto_start') && sid) gifOwner = sid;
-      if (args.action === 'clear' || (!gifInUse() && args.action === 'stop')) gifOwner = undefined;
+      if (args.action === 'start' || args.action === 'auto_start') setGifOwner(sid);
+      if (args.action === 'clear' || (!gifInUse() && args.action === 'stop'))
+        setGifOwner(undefined);
       if (foreign && args.action === 'status') {
         const block = result.content?.[0] as { type?: string; text?: string } | undefined;
         try {
