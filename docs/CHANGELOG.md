@@ -12,6 +12,22 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
   second session asking for a file the first session had been given waited until the timeout. The list is
   now kept per session (a call without a session keeps the shared list), with the same limit per list,
   and a session's list is dropped when the session ends.
+- A session that named, by `tabId`, a tab another live session had just opened could take that tab over:
+  the sweeper treated the other session as dead when it was missing from the last `sessions_alive` list
+  (sent every 30 s), although it had started after that list. The tab then closed with the first session,
+  and the other session's calls without `tabId` fell back to the user's tab. A session counts as dead
+  only if it was already active when the list was made.
+- `chrome_navigate {url}` without `tabId` loaded the url into the session's current tab even when that tab
+  was one another live session had opened (the session had named it by `tabId` earlier), replacing that
+  session's page. It opens a tab of its own instead; an explicit `tabId` still works for any tab.
+- `chrome_click_element` with a `ref` answered "clicked successfully" when the page had re-rendered the
+  element after `chrome_read_page` (a framework replaces the node; the ref still pointed at the old,
+  detached one, so the click did nothing). A ref whose element is no longer in the page is now an
+  error that says to call `chrome_read_page` again, and the dead ref is dropped; the same check
+  applies to `chrome_fill_or_select`, hover and focus by ref, and `chrome_computer` click / hover by ref
+  report it instead of a generic "failed to resolve". After scrolling, an element with no size,
+  `display: none` or `visibility: hidden` is reported as not rendered, and `isVisible` in the answer is
+  measured. `opacity: 0` and `pointer-events: none` are still clicked.
 
 ## [0.3.1] - 2026-12-06
 

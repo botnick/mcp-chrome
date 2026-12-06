@@ -618,6 +618,11 @@ export async function forgetSession(sessionId: string): Promise<void> {
   await forgetReported(sessionId);
 }
 
+/** When the session last did something that touches the workspace (ms), if it has a record. */
+export async function sessionLastUsed(sessionId: string): Promise<number | undefined> {
+  return (await loadState()).sessions?.[sessionId]?.used;
+}
+
 /** Which session lists this tab among the tabs it opened (if any). */
 export async function tabOwner(tabId: number): Promise<string | undefined> {
   const sessions = (await loadState()).sessions ?? {};
