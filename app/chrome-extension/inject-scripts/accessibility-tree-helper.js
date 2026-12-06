@@ -131,10 +131,14 @@
   /**
    * Check if element is visible in DOM
    * @param {Element} el
+   * @param {boolean} [allowTransparent] treat opacity:0 as visible
    */
-  function isVisible(el) {
+  function isVisible(el, allowTransparent) {
     const cs = window.getComputedStyle(/** @type {HTMLElement} */ (el));
-    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    // opacity 0 is how pages hide controls until hover (e.g. the remove button of an attachment):
+    // they are laid out and clickable, so interactive ones are kept (the line says opacity=0)
+    if (cs.opacity === '0' && !allowTransparent) return false;
     const he = /** @type {HTMLElement} */ (el);
     return he.offsetWidth > 0 && he.offsetHeight > 0;
   }
@@ -465,7 +469,7 @@
     const tag = el.tagName.toLowerCase();
     if (['script', 'style', 'meta', 'link', 'title', 'noscript'].includes(tag)) return false;
     if (el.getAttribute('aria-hidden') === 'true') return false;
-    if (!isVisible(el)) return false;
+    if (!isVisible(el, isInteractive(el))) return false;
     if (cfg.filter !== 'all') {
       const r = /** @type {HTMLElement} */ (el).getBoundingClientRect();
       if (
@@ -569,6 +573,7 @@
         if (disabled) line += ` disabled`;
         const cs = window.getComputedStyle(/** @type {HTMLElement} */ (el));
         if (cs && cs.pointerEvents === 'none') line += ` pe=none`;
+        if (cs && cs.opacity === '0') line += ` opacity=0`;
       } catch (_) {
         /* ignore style issues */
       }
