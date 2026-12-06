@@ -12,6 +12,35 @@ interface HandleDownloadParams {
 const DEFAULT_SINCE_MS = 60000;
 
 /**
+ * Finished downloads (complete or interrupted) this tool already reported. The search for downloads
+ * that finished before the call skips them, so a call made before the next click (the flow that
+ * always worked) waits for the new download instead of returning the previous one again. Kept in
+ * storage.session because the service worker may sleep between two calls.
+ */
+const REPORTED_KEY = 'mcpReportedDownloads';
+const MAX_REPORTED = 200;
+
+async function reportedIds(): Promise<Set<number>> {
+  try {
+    const got = await chrome.storage.session.get(REPORTED_KEY);
+    const ids = got?.[REPORTED_KEY];
+    return new Set(Array.isArray(ids) ? (ids as number[]) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+async function markReported(id: number): Promise<void> {
+  try {
+    const ids = [...(await reportedIds())].filter((x) => x !== id);
+    ids.push(id);
+    await chrome.storage.session.set({ [REPORTED_KEY]: ids.slice(-MAX_REPORTED) });
+  } catch {
+    // storage unavailable: the next call may report this download again
+  }
+}
+
+/**
  * Tool: wait for a download and return info
  */
 class HandleDownloadTool extends BaseBrowserToolExecutor {
@@ -80,6 +109,7 @@ async function waitForDownload(opts: {
         const [found] = await chrome.downloads.search({ id: item.id });
         const out = found || item;
         cleanup();
+        if (out.state !== 'in_progress') await markReported(out.id);
         resolve({
           id: out.id,
           filename: out.filename,
@@ -96,6 +126,7 @@ async function waitForDownload(opts: {
         return;
       } catch {
         cleanup();
+        if (item.state && item.state !== 'in_progress') await markReported(item.id);
         resolve({
           id: item.id,
           filename: item.filename,
@@ -126,6 +157,7 @@ async function waitForDownload(opts: {
             if (!matches(item)) return;
             if (waitForComplete && item.state === 'complete') fulfill(item);
             else if (item.state === 'interrupted' && item.id === tracked) {
+              void markReported(item.id);
               onError(
                 new Error(
                   `Download ${item.id} was interrupted (${item.error || 'unknown reason'})`,
@@ -140,20 +172,24 @@ async function waitForDownload(opts: {
     chrome.downloads.onChanged.addListener(onChanged);
     timer = setTimeout(() => onError(new Error('Download wait timed out')), timeoutMs);
     // Downloads that are already running or finished: a click that finished before this call (a download
-    // usually completes within a second) must still be found. The newest match wins.
+    // usually completes within a second) must still be found. The newest match wins; a finished one
+    // this tool already reported is skipped (see REPORTED_KEY).
     const query: chrome.downloads.DownloadQuery = { orderBy: ['-startTime'] };
     if (sinceMs > 0) query.startedAfter = new Date(Date.now() - sinceMs).toISOString();
     else if (waitForComplete) query.state = 'in_progress';
-    chrome.downloads
-      .search(query)
-      .then((arr) => {
+    Promise.all([chrome.downloads.search(query), reportedIds()])
+      .then(([arr, reported]) => {
         const hit = (arr || []).find(
-          (d) => matches(d) && (d.state !== 'complete' || d.exists !== false),
+          (d) =>
+            matches(d) &&
+            !(d.state !== 'in_progress' && reported.has(d.id)) &&
+            (d.state !== 'complete' || d.exists !== false),
         );
         if (!hit) return;
         if (!waitForComplete) return void fulfill(hit, hit.state === 'complete');
         if (hit.state === 'complete') return void fulfill(hit, true);
         if (hit.state === 'interrupted') {
+          void markReported(hit.id);
           return onError(
             new Error(`Download ${hit.id} was interrupted (${hit.error || 'unknown reason'})`),
           );

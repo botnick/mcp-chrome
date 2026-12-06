@@ -17,7 +17,8 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
   (a download usually completes within a second of the click). It now also looks at downloads that
   started within `sinceMs` (default 60000, 0 = only ones still running or started later), newest
   match first: a finished one is returned at once with `alreadyFinished: true`, a running one is
-  waited for, an interrupted one is an error that says so. Calling it before the click still works.
+  waited for, an interrupted one is an error that says so. A finished download the tool already
+  reported is not returned again, so calling it before the next click still waits for the new file.
 
 ## [0.3.0] - 2026-12-06
 

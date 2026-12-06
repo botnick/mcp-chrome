@@ -572,7 +572,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   {
     name: TOOL_NAMES.BROWSER.HANDLE_DOWNLOAD,
     description:
-      'Wait for a browser download and return details (id, filename, url, state, size). Works in either order: call it before the click that starts the download, or after it. A download that already finished within sinceMs is returned at once (alreadyFinished: true); one still running is waited for; the newest match wins.',
+      'Wait for a browser download and return details (id, filename, url, state, size). Works in either order: call it before the click that starts the download, or after it. A download that already finished within sinceMs and was not reported by this tool before is returned at once (alreadyFinished: true); one still running is waited for; the newest match wins. If you call it before the click right after another download the tool did not report, pass sinceMs: 0.',
     inputSchema: {
       type: 'object',
       properties: {
