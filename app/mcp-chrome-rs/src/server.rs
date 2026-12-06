@@ -178,6 +178,7 @@ impl Server {
             ("POST", "/mcp") => self.mcp_post(req),
             ("GET", "/mcp") => self.mcp_get(req),
             ("DELETE", "/mcp") => self.mcp_delete(req),
+            ("POST", "/internal/check-update") => self.check_update(req),
             _ => Response::json(
                 404,
                 &json!({
@@ -188,6 +189,24 @@ impl Server {
             ),
         };
         with_cors(resp, origin)
+    }
+
+    /// Ask the browser to look for a new extension version now (`chrome.runtime.requestUpdateCheck`);
+    /// when one is found the extension reloads itself as soon as no tool call is running. Not an MCP
+    /// tool: it needs the bridge secret (the one in the bridge endpoint file, readable by this user
+    /// only), sent as `x-bridge-secret`.
+    fn check_update(&self, req: &Request) -> Response {
+        let ok = req
+            .header("x-bridge-secret")
+            .is_some_and(|s| crate::endpoint::secret_eq(s, self.hub().secret()));
+        if !ok {
+            return Response::json(401, &json!({"error": "bridge secret required"}));
+        }
+        if !self.hub().is_connected() {
+            return Response::json(503, &json!({"error": "no browser bridge connected"}));
+        }
+        self.hub().send(&json!({"type": "check_update"}));
+        Response::json(202, &json!({"sent": true}))
     }
 
     /// Deep health: a real server -> browser round trip, not just "HTTP is listening".

@@ -75,11 +75,47 @@ async function loadState(): Promise<WorkspaceState> {
   if (cache) return cache;
   try {
     const got = await chrome.storage.session.get(STORAGE_KEY);
-    cache = (got?.[STORAGE_KEY] as WorkspaceState) || {};
+    cache = (got?.[STORAGE_KEY] as WorkspaceState) || (await recoverMirror());
   } catch {
     cache = {};
   }
   return cache;
+}
+
+/**
+ * chrome.storage.session is wiped when the extension reloads (an update without restarting Chrome),
+ * so the state is mirrored into chrome.storage.local and read back from there when the session copy
+ * is missing. After a browser restart the mirror is stale (tab ids are new): only what still exists
+ * is kept (tabs that are open and in an "MCP" group, windows that are open).
+ */
+async function recoverMirror(): Promise<WorkspaceState> {
+  try {
+    const got = (await chrome.storage.local.get(STORAGE_KEY))?.[STORAGE_KEY] as
+      | WorkspaceState
+      | undefined;
+    if (!got?.sessions) return {};
+    const sessions: Record<string, SessionEntry> = {};
+    for (const [id, e] of Object.entries(got.sessions)) {
+      const recent: number[] = [];
+      for (const t of e.recent ?? []) {
+        const tab = await getTab(t);
+        if (tab && (await isAgentGroupTab(tab))) recent.push(t);
+      }
+      const windowIds: number[] = [];
+      for (const w of e.windowIds ?? []) if (await getWindow(w)) windowIds.push(w);
+      if (!recent.length && !windowIds.length) continue;
+      sessions[id] = {
+        used: e.used,
+        recent,
+        windowIds,
+        tabId:
+          e.tabId !== undefined && recent.includes(e.tabId) ? e.tabId : recent[recent.length - 1],
+      };
+    }
+    return { sessions };
+  } catch {
+    return {};
+  }
 }
 
 async function saveState(state: WorkspaceState): Promise<void> {
@@ -88,6 +124,11 @@ async function saveState(state: WorkspaceState): Promise<void> {
     await chrome.storage.session.set({ [STORAGE_KEY]: state });
   } catch {
     // storage.session unavailable: keep in memory only
+  }
+  try {
+    await chrome.storage.local.set({ [STORAGE_KEY]: state });
+  } catch {
+    // no mirror: an extension reload forgets the sessions' tabs
   }
 }
 

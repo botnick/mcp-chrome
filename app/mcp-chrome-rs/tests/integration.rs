@@ -874,3 +874,43 @@ fn the_browser_hears_when_sessions_end_and_who_is_alive() {
     assert_eq!(closed["sessionId"], json!(b.sid));
     ext.kill();
 }
+
+#[test]
+fn check_update_endpoint_needs_the_bridge_secret() {
+    let s = Server::start("checkupdate");
+    // No browser yet: even with the secret there is nothing to ask.
+    let secret: String = {
+        let v: Value =
+            serde_json::from_str(&std::fs::read_to_string(s.bridge_file()).unwrap()).unwrap();
+        v["secret"].as_str().unwrap().to_string()
+    };
+    let (st, _, _) = http(s.port, "POST", "/internal/check-update", &[], "");
+    assert_eq!(st, 401, "no secret");
+    let (st, _, _) = http(
+        s.port,
+        "POST",
+        "/internal/check-update",
+        &[("x-bridge-secret", "wrong")],
+        "",
+    );
+    assert_eq!(st, 401, "wrong secret");
+    let (st, _, _) = http(
+        s.port,
+        "POST",
+        "/internal/check-update",
+        &[("x-bridge-secret", &secret)],
+        "",
+    );
+    assert_eq!(st, 503, "no bridge");
+    let ext = FakeExt::connect(&s);
+    let (st, _, _) = http(
+        s.port,
+        "POST",
+        "/internal/check-update",
+        &[("x-bridge-secret", &secret)],
+        "",
+    );
+    assert_eq!(st, 202);
+    ext.next_event("check_update");
+    ext.kill();
+}

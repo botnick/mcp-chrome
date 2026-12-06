@@ -3,6 +3,7 @@ import type { ToolResult } from '@/common/tool-handler';
 import { ERROR_MESSAGES } from '@/common/constants';
 import { TOOL_SCHEMAS, type ToolName } from '@/common/tools';
 import * as browserTools from './browser';
+import { callEnded, callStarted } from '../self-update';
 import { claimIfOrphan } from '../session-sweep';
 import { shouldSettle, waitForSettle } from './settle';
 import { normalizeTargetArgs, toolBudgetMs, withTimeout, TimeoutError } from './tool-guards';
@@ -129,7 +130,7 @@ function annotateTabId(result: ToolResult, tabId: number): ToolResult {
  *   hold the bridge until the server's 120s timeout. The post-action settle wait runs
  *   after it with its own 4s wall-clock cap (settle.ts), outside the budget.
  */
-export const handleCallTool = async (param: ToolCallParam) => {
+const runCallTool = async (param: ToolCallParam) => {
   const tool = toolsMap.get(param.name);
   if (!tool) {
     return createErrorResponse(`Tool ${param.name} not found`);
@@ -191,5 +192,15 @@ export const handleCallTool = async (param: ToolCallParam) => {
     return createErrorResponse(
       error instanceof Error ? error.message : ERROR_MESSAGES.TOOL_EXECUTION_FAILED,
     );
+  }
+};
+
+/** Run a tool call; the self-updater counts it so it never reloads the extension in the middle of one. */
+export const handleCallTool = async (param: ToolCallParam) => {
+  callStarted();
+  try {
+    return await runCallTool(param);
+  } finally {
+    callEnded();
   }
 };
