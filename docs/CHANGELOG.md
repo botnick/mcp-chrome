@@ -6,6 +6,11 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-07
+
+The fixes are in the extension: update it. The server binary only changes its version number, so a 0.3.1
+server keeps working with this extension.
+
 ### Fixed
 
 - `chrome_click_element` with a `ref` answered "clicked successfully" when the page had re-rendered the
