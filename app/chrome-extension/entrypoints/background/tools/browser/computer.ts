@@ -277,6 +277,7 @@ class ComputerTool extends BaseBrowserToolExecutor {
         // Resolve target point from ref | selector | coordinates
         let coord: Coordinates | undefined = undefined;
         let resolvedBy: 'ref' | 'selector' | 'coordinates' | undefined;
+        let refError: string | undefined; // why the ref could not be resolved (e.g. the page re-rendered it)
 
         try {
           if (params.ref) {
@@ -295,6 +296,8 @@ class ComputerTool extends BaseBrowserToolExecutor {
             if (resolved && resolved.success) {
               coord = { x: resolved.center.x, y: resolved.center.y }; // already viewport CSS px: never project
               resolvedBy = 'ref';
+            } else if (resolved?.error) {
+              refError = String(resolved.error);
             }
           } else if (params.selector) {
             await this.injectContentScript(tab.id, ['inject-scripts/accessibility-tree-helper.js']);
@@ -333,12 +336,14 @@ class ComputerTool extends BaseBrowserToolExecutor {
             resolvedBy = 'coordinates';
           }
         } catch (e) {
-          // fall through to error handling below
+          // fall through to error handling below; a ref the helper refused says why
+          if (params.ref) refError = e instanceof Error ? e.message : String(e);
         }
 
         if (!coord)
           return createErrorResponse(
-            'Provide ref or selector or coordinates for hover, or failed to resolve target',
+            refError ||
+              'Provide ref or selector or coordinates for hover, or failed to resolve target',
           );
         {
           const stale = ((): any => {
@@ -552,6 +557,7 @@ class ComputerTool extends BaseBrowserToolExecutor {
           return createErrorResponse(
             'Provide ref, selector, or coordinates for double/triple click',
           );
+        let clickRefError: string | undefined; // why the ref could not be resolved (e.g. the page re-rendered it)
         let coord = params.coordinates ? project(params.coordinates)! : (undefined as any);
         // If ref is provided, resolve center via accessibility helper
         if (params.ref) {
@@ -563,9 +569,12 @@ class ComputerTool extends BaseBrowserToolExecutor {
             });
             if (resolved && resolved.success) {
               coord = { x: resolved.center.x, y: resolved.center.y }; // already viewport CSS px: never project
+            } else if (resolved?.error) {
+              clickRefError = String(resolved.error);
             }
           } catch (e) {
-            // ignore and use provided coordinates
+            // ignore and use provided coordinates; keep the reason (e.g. the page re-rendered the element)
+            clickRefError = e instanceof Error ? e.message : String(e);
           }
         } else if (params.selector) {
           // Support selector-based click
@@ -588,7 +597,10 @@ class ComputerTool extends BaseBrowserToolExecutor {
             // ignore
           }
         }
-        if (!coord) return createErrorResponse('Failed to resolve coordinates from ref/selector');
+        if (!coord)
+          return createErrorResponse(
+            clickRefError || 'Failed to resolve coordinates from ref/selector',
+          );
         {
           const stale = ((): any => {
             if (!params.coordinates) return null;

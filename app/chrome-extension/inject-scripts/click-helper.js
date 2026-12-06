@@ -15,6 +15,35 @@ if (window.__CLICK_HELPER_INITIALIZED__) {
    * @param {number} coordinates.y - Y coordinate relative to the viewport
    * @returns {Promise<Object>} - Result of the click operation
    */
+  // Resolve a ref from chrome_read_page. A ref whose element the page has since removed (a re-render builds
+  // a new node) still derefs, but acting on it does nothing: say so instead.
+  function resolveRefElement(ref) {
+    let el = null;
+    try {
+      const map = window.__claudeElementMap;
+      const weak = map && map[ref];
+      el = weak && typeof weak.deref === 'function' ? weak.deref() : null;
+    } catch (e) {
+      // ignore
+    }
+    if (!el || !(el instanceof Element)) {
+      return {
+        error: `Element ref "${ref}" not found. Please call chrome_read_page first and ensure the ref is still valid.`,
+      };
+    }
+    if (!el.isConnected) {
+      try {
+        delete window.__claudeElementMap[ref];
+      } catch (e) {
+        // ignore
+      }
+      return {
+        error: `Element ref "${ref}" is no longer in the page (the page re-rendered it). Call chrome_read_page again to get a fresh ref.`,
+      };
+    }
+    return { el };
+  }
+
   async function clickElement(
     selector,
     waitForNavigation = false,
@@ -30,27 +59,28 @@ if (window.__CLICK_HELPER_INITIALIZED__) {
       let clickX, clickY;
 
       if (ref && typeof ref === 'string') {
-        // Resolve element from weak map
-        let target = null;
-        try {
-          const map = window.__claudeElementMap;
-          const weak = map && map[ref];
-          target = weak && typeof weak.deref === 'function' ? weak.deref() : null;
-        } catch (e) {
-          // ignore
-        }
-
-        if (!target || !(target instanceof Element)) {
-          return {
-            error: `Element ref "${ref}" not found. Please call chrome_read_page first and ensure the ref is still valid.`,
-          };
-        }
+        const resolved = resolveRefElement(ref);
+        if (resolved.error) return { error: resolved.error };
+        const target = resolved.el;
 
         element = target;
         element.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
         await new Promise((resolve) => setTimeout(resolve, 80));
 
+        // the page may have replaced the element while we scrolled and waited
+        if (!element.isConnected) {
+          const again = resolveRefElement(ref);
+          return {
+            error:
+              again.error ||
+              `Element ref "${ref}" is no longer in the page. Call chrome_read_page again to get a fresh ref.`,
+          };
+        }
+
         const rect = element.getBoundingClientRect();
+        const cs = window.getComputedStyle(element);
+        const rendered =
+          rect.width > 0 && rect.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
         clickX = rect.left + rect.width / 2;
         clickY = rect.top + rect.height / 2;
         elementInfo = {
@@ -60,7 +90,7 @@ if (window.__CLICK_HELPER_INITIALIZED__) {
           text: element.textContent?.trim().substring(0, 100) || '',
           href: element.href || null,
           type: element.type || null,
-          isVisible: true,
+          isVisible: rendered,
           rect: {
             x: rect.x,
             y: rect.y,
@@ -74,6 +104,14 @@ if (window.__CLICK_HELPER_INITIALIZED__) {
           clickMethod: 'ref',
           ref,
         };
+        // opacity 0 and pointer-events none do not matter (the click is dispatched, read_page lists such
+        // controls); an element that takes no space or is display:none / visibility:hidden is not rendered
+        if (!rendered) {
+          return {
+            error: `Element ref "${ref}" is not rendered (no size, display:none or visibility:hidden): nothing to click.`,
+            elementInfo,
+          };
+        }
       } else if (
         coordinates &&
         typeof coordinates.x === 'number' &&

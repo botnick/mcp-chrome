@@ -16,6 +16,14 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 - `chrome_navigate {url}` without `tabId` loaded the url into the session's current tab even when that tab
   was one another live session had opened (the session had named it by `tabId` earlier), replacing that
   session's page. It opens a tab of its own instead; an explicit `tabId` still works for any tab.
+- `chrome_click_element` with a `ref` answered "clicked successfully" when the page had re-rendered the
+  element after `chrome_read_page` (a framework replaces the node; the ref still pointed at the old,
+  detached one, so the click did nothing). A ref whose element is no longer in the page is now an
+  error that says to call `chrome_read_page` again, and the dead ref is dropped; the same check
+  applies to `chrome_fill_or_select`, hover and focus by ref, and `chrome_computer` click / hover by ref
+  report it instead of a generic "failed to resolve". After scrolling, an element with no size,
+  `display: none` or `visibility: hidden` is reported as not rendered, and `isVisible` in the answer is
+  measured. `opacity: 0` and `pointer-events: none` are still clicked.
 
 ## [0.3.1] - 2026-12-06
 
