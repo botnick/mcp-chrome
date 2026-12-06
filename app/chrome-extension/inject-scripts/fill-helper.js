@@ -5,12 +5,6 @@ if (window.__FILL_HELPER_INITIALIZED__) {
   // Already initialized, skip
 } else {
   window.__FILL_HELPER_INITIALIZED__ = true;
-  /**
-   * Fill an input element with the specified value
-   * @param {string} selector - CSS selector for the element to fill
-   * @param {string} value - Value to fill into the element
-   * @returns {Promise<Object>} - Result of the fill operation
-   */
   // Resolve a ref from chrome_read_page. A ref whose element the page has since removed (a re-render builds
   // a new node) still derefs, but acting on it does nothing: say so instead.
   function resolveRefElement(ref) {
@@ -40,6 +34,12 @@ if (window.__FILL_HELPER_INITIALIZED__) {
     return { el };
   }
 
+  /**
+   * Fill an input element with the specified value
+   * @param {string} selector - CSS selector for the element to fill
+   * @param {string} value - Value to fill into the element
+   * @returns {Promise<Object>} - Result of the fill operation
+   */
   async function fillElement(selector, value, ref = null) {
     try {
       // Find the element

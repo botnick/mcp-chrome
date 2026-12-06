@@ -5,16 +5,6 @@ if (window.__CLICK_HELPER_INITIALIZED__) {
   // Already initialized, skip
 } else {
   window.__CLICK_HELPER_INITIALIZED__ = true;
-  /**
-   * Click on an element matching the selector or at specific coordinates
-   * @param {string} selector - CSS selector for the element to click
-   * @param {boolean} waitForNavigation - Whether to wait for navigation to complete after click
-   * @param {number} timeout - Timeout in milliseconds for waiting for the element or navigation
-   * @param {Object} coordinates - Optional coordinates for clicking at a specific position
-   * @param {number} coordinates.x - X coordinate relative to the viewport
-   * @param {number} coordinates.y - Y coordinate relative to the viewport
-   * @returns {Promise<Object>} - Result of the click operation
-   */
   // Resolve a ref from chrome_read_page. A ref whose element the page has since removed (a re-render builds
   // a new node) still derefs, but acting on it does nothing: say so instead.
   function resolveRefElement(ref) {
@@ -44,6 +34,16 @@ if (window.__CLICK_HELPER_INITIALIZED__) {
     return { el };
   }
 
+  /**
+   * Click on an element matching the selector or at specific coordinates
+   * @param {string} selector - CSS selector for the element to click
+   * @param {boolean} waitForNavigation - Whether to wait for navigation to complete after click
+   * @param {number} timeout - Timeout in milliseconds for waiting for the element or navigation
+   * @param {Object} coordinates - Optional coordinates for clicking at a specific position
+   * @param {number} coordinates.x - X coordinate relative to the viewport
+   * @param {number} coordinates.y - Y coordinate relative to the viewport
+   * @returns {Promise<Object>} - Result of the click operation
+   */
   async function clickElement(
     selector,
     waitForNavigation = false,

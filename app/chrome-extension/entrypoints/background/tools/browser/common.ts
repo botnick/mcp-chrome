@@ -151,15 +151,15 @@ interface NavigateToolParams {
   background?: boolean; // default true: do not activate tab or focus window. Pass false to explicitly bring the tab/window to the foreground.
 }
 
-/**
- * Tool for navigating to URLs in browser tabs or windows
- */
 /** Did a different session open this tab (is it in that session's list)? */
 async function openedByAnotherSession(tabId: number, sessionId: string): Promise<boolean> {
   const owner = await tabOwner(tabId);
   return !!owner && owner !== sessionId;
 }
 
+/**
+ * Tool for navigating to URLs in browser tabs or windows
+ */
 class NavigateTool extends BaseBrowserToolExecutor {
   readonly name = TOOL_NAMES.BROWSER.NAVIGATE;
 
