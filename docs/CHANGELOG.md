@@ -4,6 +4,65 @@ All notable changes to this fork are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier history belongs to the upstream
 project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
+## [Unreleased]
+
+### Added
+
+- Tabs of MCP sessions that are gone are closed. The server sends `session_closed` when a session is
+  deleted, expires or is evicted, and `sessions_alive` on connect and every 30 seconds; the extension
+  closes the tabs the session opened, and closes the tabs of unknown sessions (server restarted) or
+  restored "MCP"-group tabs (browser restarted) after a grace period, unless a session claims one by
+  `tabId`. Session idle time is `--session-idle-secs` / `MCP_CHROME_SESSION_IDLE_SECS`, the grace
+  period `MCP_CHROME_ORPHAN_GRACE_SECS`. Tabs of the user, tabs outside an "MCP" group and the last
+  normal window are never closed.
+- `chrome_navigate` `newTab`: open an extra tab in the session's own window without touching its
+  other tabs; `windowId` of one of the session's own windows does the same.
+- The extension reloads itself when Chrome has an update waiting and no tool call is running; the
+  server endpoint `POST /internal/check-update` (header `x-bridge-secret`) asks the browser to check
+  now. Session state survives the reload (mirrored in `chrome.storage.local`).
+- `chrome_screenshot` answers with a `timing` field (queue wait, capture path, capture and encode
+  time).
+
+### Fixed
+
+- `chrome_navigate` (navigate with `tabId`, `back`, `forward`, refresh, new tab/window) answered with the
+  URL the tab had before the navigation, and "Activated existing tab" after navigating a given tab.
+  It now waits until the navigation has committed (bounded) and returns the tab's real URL, with a
+  message that says what was done. `chrome_get_web_content` reads the tab again after opening a page.
+- `chrome_navigate` with `back` / `forward` failed with "Cannot find a next page in history" on tabs
+  that do have history; it now falls back to `history.go` when `chrome.tabs.goBack`/`goForward`
+  refuse, and says plainly when there is no such page.
+- Tool descriptions and schemas match the per-session behaviour (tab and window defaults,
+  `chrome_close_tabs` forms, screenshot paths).
+- Screenshots from several sessions: the capture limiter is a sliding window (two per second) instead
+  of a fixed gap, and a window that does not answer is given 2.5 s instead of 8 s and then captured
+  through the debugger.
+
+### Changed
+
+- MCP sessions get windows of their own. The server sends the session id with every tool call;
+  a session's first `chrome_navigate` opens an unfocused normal window with the page in its "MCP"
+  tab group. A call without `tabId` acts on the session's current tab; a session with none yet
+  acts on the tab the user is looking at, as before, but never on another session's tab. `chrome_navigate` with `newWindow`,
+  `width` or `height` opens another window of the same session at that size (unfocused unless
+  `background:false`) and never reuses a tab; a session may own several windows and tabs, and
+  works in any of them by `tabId`. An explicit `tabId` works for any tab and becomes the
+  session's current tab. When the current tab closes (`chrome_close_tabs` with no arguments, or
+  by hand) the current tab falls back to the latest tab the session opened that is still open.
+  `chrome_switch_tab` refuses a tab in another session's window. A minimized session window is
+  restored (unfocused) before a call, and the requested window size is applied after creation.
+- `chrome_close_tabs` never closes the last normal window (that quits Chrome and disconnects every
+  agent): every form refuses. With `tabIds` any tab may be closed (as upstream). With `url` a
+  session closes only its own tabs; without a session the match is as before. With no arguments it
+  closes the session's current tab.
+- `chrome_get_web_content`, `chrome_console` and network capture with a `url` reuse a tab the
+  session itself has open at that URL (so polling does not open a tab each time), else open it in
+  the session's window; a tab the user has open is never reused.
+- `chrome_network_capture`: one capture per tab instead of one per browser; `stop` ends only the
+  caller's capture and says when another session's capture is running.
+- `chrome_screenshot`: captures of the visible tab are queued so that several sessions shooting at
+  once stay within Chrome's capture quota, and a capture that never returns falls back to CDP.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added

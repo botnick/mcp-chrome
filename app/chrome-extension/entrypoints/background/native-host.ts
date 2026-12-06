@@ -1,3 +1,5 @@
+import { checkForUpdate, initSelfUpdate } from './self-update';
+import { initSessionSweep, onSessionClosed, onSessionsAlive } from './session-sweep';
 import { BACKGROUND_MESSAGE_TYPES, NativeMessageType } from '@/common/message-types';
 import { NATIVE_HOST, STORAGE_KEYS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '@/common/constants';
 import { handleCallTool } from './tools';
@@ -433,6 +435,12 @@ export function connectNativeHost(port: number = NATIVE_HOST.DEFAULT_PORT): bool
         console.log(SUCCESS_MESSAGES.SERVER_STOPPED);
       } else if (message.type === NativeMessageType.ERROR_FROM_NATIVE_HOST) {
         console.error('Error from native host:', message.payload?.message || 'Unknown error');
+      } else if (message.type === 'session_closed') {
+        void onSessionClosed(message.sessionId);
+      } else if (message.type === 'check_update') {
+        void checkForUpdate();
+      } else if (message.type === 'sessions_alive') {
+        void onSessionsAlive(message.sessionIds, message.orphanGraceSecs);
       } else if (message.type === 'file_operation_response') {
         // Forward file operation response back to the requesting tool
         chrome.runtime.sendMessage(message).catch(() => {
@@ -570,6 +578,11 @@ export const initNativeHostListener = () => {
 
   // Auto-connect on SW activation (covers SW restart after idle termination)
   void ensureNativeConnected('sw_startup').catch(() => {});
+
+  // Close the tabs of MCP sessions that ended (see session-sweep.ts).
+  initSessionSweep();
+  // Reload by itself when a new version is waiting and no call is running (see self-update.ts).
+  initSelfUpdate();
 
   // Start the health watchdog (chrome.alarms + interval) to detect and heal disconnects.
   startWatchdog();

@@ -18,7 +18,10 @@ use std::time::Duration;
 const MAX_CONNECTIONS: usize = 256;
 const KEEP_ALIVE: Duration = Duration::from_secs(72);
 const HEALTH_TIMEOUT_MS: u64 = 15_000;
+/// Default idle time before a session expires (`--session-idle-secs` / `MCP_CHROME_SESSION_IDLE_SECS`).
 pub const SESSION_IDLE: Duration = Duration::from_secs(6 * 3600);
+/// How often the server prunes expired sessions and tells the browser who is still alive.
+const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const SESSION_CAP: usize = 128;
 
 pub struct Server {
@@ -28,14 +31,14 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn new(hub: Arc<Hub>, tool_timeout_ms: u64) -> Arc<Server> {
+    pub fn new(hub: Arc<Hub>, tool_timeout_ms: u64, session_idle: Duration) -> Arc<Server> {
         Arc::new(Server {
             mcp: Mcp {
                 hub,
                 tool_timeout_ms,
                 server_name: "ChromeMcpServer",
             },
-            sessions: Sessions::new(SESSION_IDLE, SESSION_CAP),
+            sessions: Sessions::new(session_idle, SESSION_CAP),
             connections: AtomicUsize::new(0),
         })
     }
@@ -44,7 +47,65 @@ impl Server {
         &self.mcp.hub
     }
 
+    /// Tell the browser about sessions that ended without a DELETE (expired, evicted), so it can
+    /// close the tabs they opened. Old extensions ignore the message.
+    fn flush_closed(&self) {
+        for id in self.sessions.take_dropped() {
+            self.hub()
+                .send(&json!({"type": "session_closed", "sessionId": id}));
+        }
+    }
+
+    /// The sessions that are alive now. The browser treats the tabs of any other session as
+    /// orphans (server restarted, session lost) and closes them after a grace period.
+    fn send_alive(&self) {
+        let mut msg = json!({
+            "type": "sessions_alive",
+            "sessionIds": self.sessions.ids(),
+        });
+        // How long the browser keeps the tabs of a session it no longer sees (default: its own 30 min).
+        if let Some(secs) = std::env::var("MCP_CHROME_ORPHAN_GRACE_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|s| *s > 0)
+        {
+            msg["orphanGraceSecs"] = json!(secs);
+        }
+        self.hub().send(&msg);
+    }
+
+    /// Background upkeep: prune expired sessions and report them; send the live list when the
+    /// browser (re)connects and then every SWEEP_EVERY.
+    fn sweeper(self: Arc<Self>) {
+        let mut last_gen = 0u64;
+        let mut last_sweep = std::time::Instant::now();
+        loop {
+            thread::sleep(Duration::from_millis(500));
+            let gen = self.hub().bridge_gen();
+            let due = last_sweep.elapsed() >= SWEEP_EVERY;
+            if due {
+                self.sessions.prune();
+                last_sweep = std::time::Instant::now();
+            }
+            self.flush_closed();
+            if gen != 0 && (gen != last_gen || due) {
+                // A fresh connection: give the extension a moment to register its listener.
+                if gen != last_gen {
+                    thread::sleep(Duration::from_millis(500));
+                }
+                self.send_alive();
+            }
+            last_gen = gen;
+        }
+    }
+
     pub fn serve(self: &Arc<Self>, listener: TcpListener) {
+        let me = Arc::clone(self);
+        thread::Builder::new()
+            .name("sessions".into())
+            .stack_size(128 * 1024)
+            .spawn(move || me.sweeper())
+            .expect("spawn sessions thread");
         for conn in listener.incoming() {
             let Ok(stream) = conn else {
                 thread::sleep(Duration::from_millis(20));
@@ -117,6 +178,7 @@ impl Server {
             ("POST", "/mcp") => self.mcp_post(req),
             ("GET", "/mcp") => self.mcp_get(req),
             ("DELETE", "/mcp") => self.mcp_delete(req),
+            ("POST", "/internal/check-update") => self.check_update(req),
             _ => Response::json(
                 404,
                 &json!({
@@ -127,6 +189,24 @@ impl Server {
             ),
         };
         with_cors(resp, origin)
+    }
+
+    /// Ask the browser to look for a new extension version now (`chrome.runtime.requestUpdateCheck`);
+    /// when one is found the extension reloads itself as soon as no tool call is running. Not an MCP
+    /// tool: it needs the bridge secret (the one in the bridge endpoint file, readable by this user
+    /// only), sent as `x-bridge-secret`.
+    fn check_update(&self, req: &Request) -> Response {
+        let ok = req
+            .header("x-bridge-secret")
+            .is_some_and(|s| crate::endpoint::secret_eq(s, self.hub().secret()));
+        if !ok {
+            return Response::json(401, &json!({"error": "bridge secret required"}));
+        }
+        if !self.hub().is_connected() {
+            return Response::json(503, &json!({"error": "no browser bridge connected"}));
+        }
+        self.hub().send(&json!({"type": "check_update"}));
+        Response::json(202, &json!({"sent": true}))
     }
 
     /// Deep health: a real server -> browser round trip, not just "HTTP is listening".
@@ -169,6 +249,7 @@ impl Server {
         match sid {
             Some(id) => {
                 if !self.sessions.touch(id) {
+                    self.flush_closed();
                     return Response::json(404, &json!({"error": "Session not found"}));
                 }
             }
@@ -212,6 +293,7 @@ impl Server {
             }
         } else {
             new_session = Some(self.sessions.create());
+            self.flush_closed();
         }
         let session = new_session.as_deref().or(sid).unwrap_or_default();
 
@@ -232,13 +314,16 @@ impl Server {
             }
         }
         let mut responses: Vec<Value> = if requests.len() == 1 {
-            requests.iter().filter_map(|m| self.mcp.handle(m)).collect()
+            requests
+                .iter()
+                .filter_map(|m| self.mcp.handle(m, Some(session)))
+                .collect()
         } else {
             // Batches run concurrently, like the SDK did.
             thread::scope(|s| {
                 let handles: Vec<_> = requests
                     .iter()
-                    .map(|m| s.spawn(move || self.mcp.handle(m)))
+                    .map(|m| s.spawn(move || self.mcp.handle(m, Some(session))))
                     .collect();
                 handles
                     .into_iter()
@@ -273,7 +358,11 @@ impl Server {
         match req.header("mcp-session-id") {
             None => Response::json(400, &msg),
             Some(id) if !self.sessions.remove(id) => Response::json(404, &msg),
-            Some(_) => Response::new(200),
+            Some(id) => {
+                self.hub()
+                    .send(&json!({"type": "session_closed", "sessionId": id}));
+                Response::new(200)
+            }
         }
     }
 }

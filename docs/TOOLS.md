@@ -4,6 +4,10 @@ The 27 tools the server exposes. The source of truth is `TOOL_SCHEMAS` in
 [app/chrome-extension/common/tools.ts](../app/chrome-extension/common/tools.ts); MCP clients
 receive the full descriptions and JSON schemas through `tools/list`.
 
+Tools that act on a tab take an optional `tabId`. Without one they use the calling MCP session's own
+current tab, or the tab you are looking at while the session has none (see [Several agents, one browser](../README.md#several-agents-one-browser)).
+`chrome_navigate` returns `tabId` and `windowId`; pass `tabId` to every later call.
+
 | Tool                               | Summary                                                                                                                 |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `get_windows_and_tabs`             | Get all currently open browser windows and tabs                                                                         |

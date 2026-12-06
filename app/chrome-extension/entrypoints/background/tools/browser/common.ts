@@ -3,7 +3,96 @@ import { BaseBrowserToolExecutor } from '../base-browser';
 import { TOOL_NAMES } from '@/common/tools';
 import { captureFrameOnAction, isAutoCaptureActive } from './gif-recorder';
 import { buildUrlPatterns, normalizeNavigateUrl } from '../tool-guards';
-import { getAgentTab, isAgentGroupTab, openAgentTab, setAgentTab } from '../agent-workspace';
+import {
+  getAgentTab,
+  agentOwnedTabs,
+  isAgentGroupTab,
+  openAgentTab,
+  openSessionTab,
+  sessionOf,
+  setAgentTab,
+  windowOwner,
+} from '../agent-workspace';
+
+/**
+ * The tab as it is once a navigation has committed. chrome.tabs.update/reload/goBack return
+ * before the page changes, so chrome.tabs.get right after them still shows the old URL.
+ * Waits (bounded) until the URL differs from `before` with no pending navigation, or the tab
+ * went through loading and is complete; gives up early when nothing starts loading (same-URL
+ * no-op) and after `timeoutMs` for pages that never finish, returning the tab as it is then.
+ */
+export async function settledTab(
+  tabId: number,
+  before: { url?: string },
+  timeoutMs = 8000,
+): Promise<chrome.tabs.Tab> {
+  const start = Date.now();
+  let sawLoading = false;
+  for (;;) {
+    const tab = await chrome.tabs.get(tabId);
+    const pending = !!tab.pendingUrl;
+    if (pending || tab.status === 'loading') sawLoading = true;
+    const changed = (tab.url || '') !== (before.url || '');
+    const elapsed = Date.now() - start;
+    if (!pending && changed && (tab.status === 'complete' || elapsed > 3000)) return tab;
+    if (!pending && !changed && sawLoading && tab.status === 'complete') return tab;
+    if (!sawLoading && !changed && elapsed > 800) return tab;
+    if (elapsed > timeoutMs) return tab;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+/** `{tabId, url}` of each tab of a freshly created window, after their first navigation commits. */
+async function settledTabs(tabs?: chrome.tabs.Tab[]): Promise<{ tabId?: number; url?: string }[]> {
+  return Promise.all(
+    (tabs || []).map(async (t) => {
+      const tab = t.id ? await settledTab(t.id, { url: t.url }) : t;
+      return { tabId: tab.id, url: tab.url || tab.pendingUrl };
+    }),
+  );
+}
+
+/**
+ * Move one step in a tab's history. chrome.tabs.goBack/goForward can answer "Cannot find a next
+ * page in history" for a tab that does have history (seen on tabs the extension navigated), so on
+ * that error the page itself is asked (history.go) and the move is confirmed by the tab's URL or
+ * history position changing. Returns false when there is genuinely nowhere to go.
+ */
+async function goInHistory(tabId: number, delta: 1 | -1): Promise<boolean> {
+  try {
+    await (delta === 1 ? chrome.tabs.goForward(tabId) : chrome.tabs.goBack(tabId));
+    return true;
+  } catch (e) {
+    console.warn(
+      `chrome.tabs.${delta === 1 ? 'goForward' : 'goBack'} failed, using history.go:`,
+      e,
+    );
+  }
+  const probe = async () =>
+    (
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: () => `${location.href}|${history.length}`,
+      })
+    )[0]?.result as string | undefined;
+  const before = await probe();
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    world: 'MAIN',
+    func: (d: number) => history.go(d),
+    args: [delta],
+  });
+  for (let i = 0; i < 15; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    try {
+      if ((await probe()) !== before) return true;
+    } catch {
+      return true; // the page is navigating: the old document is gone
+    }
+  }
+  return false;
+}
 
 /**
  * chrome.tabs.query with match patterns. One invalid pattern makes the whole query throw,
@@ -55,6 +144,7 @@ interface NavigateToolParams {
   refresh?: boolean;
   tabId?: number;
   windowId?: number;
+  newTab?: boolean; // session only: open the URL in an extra tab of the session's own window, leave its other tabs as they are
   background?: boolean; // default true: do not activate tab or focus window. Pass false to explicitly bring the tab/window to the foreground.
 }
 
@@ -87,9 +177,12 @@ class NavigateTool extends BaseBrowserToolExecutor {
       refresh = false,
       tabId,
       windowId,
+      newTab = false,
     } = args;
     const background = this.resolveBackground(args.background);
     const url = typeof rawUrl === 'string' ? normalizeNavigateUrl(rawUrl) : rawUrl;
+    // MCP session of the caller: its own agent tab is the only tab a call without tabId may touch.
+    const sid = sessionOf(args);
 
     console.log(
       `Attempting to ${refresh ? 'refresh current tab' : `open URL: ${url}`} with options:`,
@@ -100,14 +193,15 @@ class NavigateTool extends BaseBrowserToolExecutor {
       // Handle refresh option first
       if (refresh) {
         console.log('Refreshing current active tab');
-        const targetTab = await this.resolveTab({ tabId, windowId });
+        const targetTab = await this.resolveTab(args);
         if (!targetTab.id) return createErrorResponse('No target tab found to refresh');
+        const beforeRefresh = { url: targetTab.url };
         await chrome.tabs.reload(targetTab.id);
 
         console.log(`Refreshed tab ID: ${targetTab.id}`);
 
-        // Get updated tab information
-        const updatedTab = await chrome.tabs.get(targetTab.id);
+        // Updated tab information once the reload has finished
+        const updatedTab = await settledTab(targetTab.id, beforeRefresh);
 
         // Trigger auto-capture on refresh
         await this.triggerAutoCapture(updatedTab.id!, updatedTab.url);
@@ -136,7 +230,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
       // Handle history navigation: url="back" or url="forward"
       if (url === 'back' || url === 'forward') {
-        const targetTab = await this.resolveTab({ tabId, windowId });
+        const targetTab = await this.resolveTab(args);
         if (!targetTab.id) {
           return createErrorResponse('No target tab found for history navigation');
         }
@@ -147,15 +241,16 @@ class NavigateTool extends BaseBrowserToolExecutor {
           focusWindow: background !== true,
         });
 
-        if (url === 'forward') {
-          await chrome.tabs.goForward(targetTab.id);
-          console.log(`Navigated forward in tab ID: ${targetTab.id}`);
-        } else {
-          await chrome.tabs.goBack(targetTab.id);
-          console.log(`Navigated back in tab ID: ${targetTab.id}`);
+        const beforeMove = { url: (await chrome.tabs.get(targetTab.id)).url };
+        const moved = await goInHistory(targetTab.id, url === 'forward' ? 1 : -1);
+        if (!moved) {
+          return createErrorResponse(
+            `No ${url === 'forward' ? 'next' : 'previous'} page in this tab's history (tab ${targetTab.id}).`,
+          );
         }
+        console.log(`Navigated ${url} in tab ID: ${targetTab.id}`);
 
-        const updatedTab = await chrome.tabs.get(targetTab.id);
+        const updatedTab = await settledTab(targetTab.id, beforeMove);
 
         // Trigger auto-capture on history navigation
         await this.triggerAutoCapture(updatedTab.id!, updatedTab.url);
@@ -257,19 +352,25 @@ class NavigateTool extends BaseBrowserToolExecutor {
       const explicitTab = await this.tryGetTab(tabId);
       // Only reuse a matching tab that belongs to the agent (MCP group or its current tab):
       // returning one of the human's tabs would make later calls act in it.
-      const agentTab = explicitTab ? null : await getAgentTab();
+      const agentTab = explicitTab ? null : await getAgentTab(sid);
       const ownCandidates: chrome.tabs.Tab[] = [];
       for (const t of candidateTabs) {
-        if (t.id === agentTab?.id || (await isAgentGroupTab(t))) ownCandidates.push(t);
+        // A session only reuses its own tab: another session's tab (also in the MCP group) is not ours.
+        // newWindow/size from a session always opens a new window, never reuses a tab.
+        if (sid && (newWindow || newTab || typeof width === 'number' || typeof height === 'number'))
+          continue;
+        if (t.id === agentTab?.id || (!sid && (await isAgentGroupTab(t)))) ownCandidates.push(t);
       }
       const existingTab = explicitTab || pickBestMatch(url, ownCandidates);
       if (existingTab?.id !== undefined) {
         console.log(
           `URL already open in Tab ID: ${existingTab.id}, Window ID: ${existingTab.windowId}`,
         );
-        // Update URL only when explicit tab specified and url differs
-        if (explicitTab && typeof explicitTab.id === 'number') {
-          await chrome.tabs.update(explicitTab.id, { url });
+        // An explicit tab is navigated to the url; a matching tab of the agent is only brought forward
+        const navigated = !!explicitTab && typeof explicitTab.id === 'number';
+        const beforeUrl = { url: existingTab.url };
+        if (navigated) {
+          await chrome.tabs.update(explicitTab!.id!, { url });
         }
         // Optionally bring to foreground based on background flag
         await this.ensureFocus(existingTab, {
@@ -279,8 +380,10 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
         console.log(`Activated existing Tab ID: ${existingTab.id}`);
         // Get updated tab information and return it
-        const updatedTab = await chrome.tabs.get(existingTab.id);
-        await setAgentTab(existingTab.id);
+        const updatedTab = navigated
+          ? await settledTab(existingTab.id, beforeUrl)
+          : await chrome.tabs.get(existingTab.id);
+        await setAgentTab(existingTab.id, sid);
 
         // Trigger auto-capture on existing tab activation
         await this.triggerAutoCapture(updatedTab.id!, updatedTab.url);
@@ -291,10 +394,67 @@ class NavigateTool extends BaseBrowserToolExecutor {
               type: 'text',
               text: JSON.stringify({
                 success: true,
-                message: 'Activated existing tab',
+                message: navigated
+                  ? `Navigated tab ${updatedTab.id} to the URL`
+                  : 'Activated existing tab (URL already open)',
                 tabId: updatedTab.id,
                 windowId: updatedTab.windowId,
                 url: updatedTab.url,
+              }),
+            },
+          ],
+          isError: false,
+        };
+      }
+
+      // A session works in windows of its own: with newWindow/width/height it opens another
+      // window (unfocused unless background:false) at the size asked; otherwise it navigates its
+      // current tab (when it is one of the agent's, i.e. in an MCP group), else opens a tab in its
+      // latest window (the first call opens that window, unfocused). windowId is not used.
+      if (sid) {
+        let target: chrome.tabs.Tab;
+        let message: string;
+        if (newWindow || typeof width === 'number' || typeof height === 'number') {
+          target = await openSessionTab(url, sid, {
+            newWindow: true,
+            width: typeof width === 'number' ? width : DEFAULT_WINDOW_WIDTH,
+            height: typeof height === 'number' ? height : DEFAULT_WINDOW_HEIGHT,
+            focused: background === false,
+          });
+          message = 'Opened URL in a new window of the session (MCP group)';
+        } else if (
+          newTab ||
+          (typeof windowId === 'number' && (await windowOwner(windowId)) === sid)
+        ) {
+          // An extra tab in one of the session's own windows (the given windowId, else its latest);
+          // the tabs it already has keep their URL. The new tab is the one in front.
+          target = await openSessionTab(url, sid, {
+            windowId: typeof windowId === 'number' ? windowId : undefined,
+          });
+          message = "Opened URL in a new tab of the session's own window (MCP group)";
+        } else if (agentTab?.id !== undefined && (await isAgentGroupTab(agentTab))) {
+          const before = { url: agentTab.url };
+          await chrome.tabs.update(agentTab.id, { url });
+          target = await settledTab(agentTab.id, before);
+          message = `Navigated tab ${agentTab.id} (the session's tab, MCP group)`;
+        } else {
+          target = await openSessionTab(url, sid);
+          message = "Opened URL in the session's own window (MCP group, not focused)";
+        }
+        if (target.id && message.startsWith('Opened')) {
+          target = await settledTab(target.id, { url: target.url });
+        }
+        if (target.id) await this.triggerAutoCapture(target.id, target.url);
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                success: true,
+                message,
+                tabId: target.id,
+                windowId: target.windowId,
+                url: target.url || target.pendingUrl,
               }),
             },
           ],
@@ -311,12 +471,16 @@ class NavigateTool extends BaseBrowserToolExecutor {
         let target: chrome.tabs.Tab;
         let message: string;
         if (agentTab?.id !== undefined && (await isAgentGroupTab(agentTab))) {
+          const before = { url: agentTab.url };
           await chrome.tabs.update(agentTab.id, { url });
-          target = await chrome.tabs.get(agentTab.id);
-          message = "Navigated the agent's tab (MCP group, background)";
+          target = await settledTab(agentTab.id, before);
+          message = `Navigated tab ${agentTab.id} (the agent's tab, MCP group, background)`;
         } else {
-          target = await openAgentTab(url);
+          target = await openAgentTab(url, sid);
           message = 'Opened URL in a new background tab in the "MCP" tab group';
+        }
+        if (target.id && message.startsWith('Opened')) {
+          target = await settledTab(target.id, { url: target.url });
         }
         if (target.id) await this.triggerAutoCapture(target.id, target.url);
         return {
@@ -328,7 +492,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
                 message,
                 tabId: target.id,
                 windowId: target.windowId,
-                url: target.pendingUrl || target.url,
+                url: target.url || target.pendingUrl,
               }),
             },
           ],
@@ -352,7 +516,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
           // Trigger auto-capture if the new window has a tab
           const firstTab = newWindow.tabs?.[0];
-          if (firstTab?.id) await setAgentTab(firstTab.id);
+          if (firstTab?.id) await setAgentTab(firstTab.id, sid);
           if (firstTab?.id) {
             await this.triggerAutoCapture(firstTab.id, firstTab.url);
           }
@@ -365,12 +529,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
                   success: true,
                   message: 'Opened URL in new window',
                   windowId: newWindow.id,
-                  tabs: newWindow.tabs
-                    ? newWindow.tabs.map((tab) => ({
-                        tabId: tab.id,
-                        url: tab.url,
-                      }))
-                    : [],
+                  tabs: await settledTabs(newWindow.tabs),
                 }),
               },
             ],
@@ -404,10 +563,11 @@ class NavigateTool extends BaseBrowserToolExecutor {
             `URL opened in new Tab ID: ${newTab.id} in existing Window ID: ${targetWindow.id}`,
           );
 
-          if (newTab.id) await setAgentTab(newTab.id);
+          if (newTab.id) await setAgentTab(newTab.id, sid);
+          const openedTab = newTab.id ? await settledTab(newTab.id, { url: newTab.url }) : newTab;
           // Trigger auto-capture on new tab
           if (newTab.id) {
-            await this.triggerAutoCapture(newTab.id, newTab.url);
+            await this.triggerAutoCapture(newTab.id, openedTab.url);
           }
 
           return {
@@ -419,7 +579,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
                   message: 'Opened URL in new tab in existing window',
                   tabId: newTab.id,
                   windowId: targetWindow.id,
-                  url: newTab.url,
+                  url: openedTab.url || openedTab.pendingUrl,
                 }),
               },
             ],
@@ -442,7 +602,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
             // Trigger auto-capture if fallback window has a tab
             const firstTab = fallbackWindow.tabs?.[0];
-            if (firstTab?.id) await setAgentTab(firstTab.id);
+            if (firstTab?.id) await setAgentTab(firstTab.id, sid);
             if (firstTab?.id) {
               await this.triggerAutoCapture(firstTab.id, firstTab.url);
             }
@@ -455,12 +615,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
                     success: true,
                     message: 'Opened URL in new window',
                     windowId: fallbackWindow.id,
-                    tabs: fallbackWindow.tabs
-                      ? fallbackWindow.tabs.map((tab) => ({
-                          tabId: tab.id,
-                          url: tab.url,
-                        }))
-                      : [],
+                    tabs: await settledTabs(fallbackWindow.tabs),
                   }),
                 },
               ],
@@ -487,6 +642,18 @@ class NavigateTool extends BaseBrowserToolExecutor {
 }
 export const navigateTool = new NavigateTool();
 
+const LAST_WINDOW_MESSAGE =
+  'Refused: closing these tabs would leave no normal browser window, which closes Chrome and ' +
+  'disconnects every agent. Keep at least one other tab open.';
+
+/** Would closing these tabs leave Chrome without a single normal window (= Chrome quits)? */
+async function wouldCloseEveryWindow(tabIds: number[]): Promise<boolean> {
+  const closing = new Set(tabIds);
+  const windows = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] });
+  if (windows.length === 0) return false;
+  return !windows.some((w) => (w.tabs ?? []).some((t) => t.id !== undefined && !closing.has(t.id)));
+}
+
 interface CloseTabsToolParams {
   tabIds?: number[];
   url?: string;
@@ -500,6 +667,7 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
 
   async execute(args: CloseTabsToolParams): Promise<ToolResult> {
     const { tabIds, url } = args;
+    const sid = sessionOf(args);
     let urlPattern = url;
     console.log(`Attempting to close tabs with options:`, args);
 
@@ -552,12 +720,23 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
         }
 
         console.log(`Found ${tabs.length} tabs with URL pattern: ${urlPattern}`);
-        const tabIdsToClose = tabs
-          .map((tab) => tab.id)
-          .filter((id): id is number => id !== undefined);
+        // A session closes only its own tabs (never the user's, never another session's);
+        // without a session the match is as loose as upstream.
+        const mine = sid ? await agentOwnedTabs(tabs, sid) : tabs;
+        const tabIdsToClose = mine
+          .map((t) => t.id)
+          .filter((id): id is number => typeof id === 'number');
+        const others = tabs.length - tabIdsToClose.length;
 
         if (tabIdsToClose.length === 0) {
-          return createErrorResponse('Found tabs but could not get their IDs');
+          return createErrorResponse(
+            others > 0
+              ? "Refused: the tabs matching this url are not this session's own (the user's or another session's)."
+              : 'Found tabs but could not get their IDs',
+          );
+        }
+        if (await wouldCloseEveryWindow(tabIdsToClose)) {
+          return createErrorResponse(LAST_WINDOW_MESSAGE);
         }
 
         await chrome.tabs.remove(tabIdsToClose);
@@ -571,6 +750,7 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
                 message: `Closed ${tabIdsToClose.length} tabs with URL: ${url}`,
                 closedCount: tabIdsToClose.length,
                 closedTabIds: tabIdsToClose,
+                ...(others > 0 ? { notOwnedSkipped: others } : {}),
               }),
             },
           ],
@@ -594,10 +774,12 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
           }),
         );
 
+        // Explicit tab ids are an explicit intent: any tab may be closed (as upstream), subject only
+        // to the last-window guard below.
         const validTabIds = existingTabs
           .filter((tab): tab is chrome.tabs.Tab => tab !== null)
           .map((tab) => tab.id)
-          .filter((id): id is number => id !== undefined);
+          .filter((id): id is number => typeof id === 'number');
 
         if (validTabIds.length === 0) {
           return {
@@ -613,6 +795,10 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
             ],
             isError: true,
           };
+        }
+
+        if (await wouldCloseEveryWindow(validTabIds)) {
+          return createErrorResponse(LAST_WINDOW_MESSAGE);
         }
 
         await chrome.tabs.remove(validTabIds);
@@ -634,12 +820,17 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
         };
       }
 
-      // No tabIds or URL: close the agent's own tab — never the user's active tab.
-      const activeTab = await getAgentTab();
+      // No tabIds or URL: close the agent's own tab (the caller's own, for a session) — never
+      // the user's active tab and never another session's tab.
+      const activeTab = await getAgentTab(sid);
       if (!activeTab || !activeTab.id || !(await isAgentGroupTab(activeTab))) {
         return createErrorResponse(
           'No agent-owned ("MCP" group) tab to close. Pass tabIds (see get_windows_and_tabs) or url.',
         );
+      }
+
+      if (await wouldCloseEveryWindow([activeTab.id])) {
+        return createErrorResponse(LAST_WINDOW_MESSAGE);
       }
 
       await chrome.tabs.remove(activeTab.id);
@@ -686,6 +877,19 @@ class SwitchTabTool extends BaseBrowserToolExecutor {
     console.log(`Attempting to switch to tab ID: ${tabId} in window ID: ${windowId}`);
 
     try {
+      // Activating a tab hides the window's previous active tab. A session may do that in its
+      // own window or the user's, never in a window another session works in.
+      const sid = sessionOf(args);
+      if (sid) {
+        const target = await chrome.tabs.get(tabId);
+        const owner = await windowOwner(target.windowId);
+        if (owner && owner !== sid) {
+          return createErrorResponse(
+            `Tab ${tabId} is in another session's window; switching to it would hide that session's tab. ` +
+              'Read or act on it by passing tabId to the tool instead.',
+          );
+        }
+      }
       if (windowId !== undefined) {
         await chrome.windows.update(windowId, { focused: true });
       }

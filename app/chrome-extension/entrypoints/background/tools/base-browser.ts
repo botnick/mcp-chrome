@@ -10,7 +10,7 @@ import {
   isTimeoutError,
   withTimeout,
 } from './tool-guards';
-import { resolveDefaultTab } from './agent-workspace';
+import { NO_SESSION_TAB_MESSAGE, resolveDefaultTab, sessionOf } from './agent-workspace';
 
 const PING_TIMEOUT_MS = 300;
 /** Ceiling for one executeScript({files}) call (all frames). */
@@ -204,6 +204,7 @@ export abstract class BaseBrowserToolExecutor implements ToolExecutor {
    *  2. explicit windowId — the active tab of that window;
    *  3. the agent's own current tab (MCP group / last tab it worked in), see agent-workspace;
    *  4. the active tab of the current window (which then becomes the agent's tab).
+   * A call that carries an MCP session id only ever gets step 1 or 2 or the session's own tab.
    */
   protected async resolveTab(
     args: { tabId?: unknown; windowId?: unknown } | undefined,
@@ -212,9 +213,12 @@ export abstract class BaseBrowserToolExecutor implements ToolExecutor {
     if (tabId !== undefined) return this.getTabOrThrow(tabId);
     const windowId = coerceOptionalId(args?.windowId, 'windowId');
     if (windowId !== undefined) return this.getActiveTabOrThrowInWindow(windowId);
-    const tab = await resolveDefaultTab();
+    const sessionId = sessionOf(args);
+    const tab = await resolveDefaultTab(sessionId);
     if (!tab || typeof tab.id !== 'number')
-      throw new Error('No tab available: open one with chrome_navigate');
+      throw new Error(
+        sessionId ? NO_SESSION_TAB_MESSAGE : 'No tab available: open one with chrome_navigate',
+      );
     return tab;
   }
 

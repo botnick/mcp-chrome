@@ -29,7 +29,7 @@ fn usage() -> ! {
     eprintln!(
         "mcp-chrome {} (tool schemas: {} tools, {})\n\n\
          Usage:\n  \
-         mcp-chrome serve [--port N]     MCP HTTP server + browser bridge (default port {DEFAULT_PORT})\n  \
+         mcp-chrome serve [--port N] [--session-idle-secs N]  MCP HTTP server + browser bridge (default port {DEFAULT_PORT})\n  \
          mcp-chrome host                 native-messaging host (Chrome runs it with chrome-extension://…)\n  \
          mcp-chrome stdio [--url URL]    MCP over stdio, forwarding to the HTTP server\n  \
          mcp-chrome --version",
@@ -95,6 +95,13 @@ fn serve(args: &[String]) {
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_TOOL_TIMEOUT_MS);
 
+    let session_idle = flag_value(args, "--session-idle-secs", "")
+        .or_else(|| std::env::var("MCP_CHROME_SESSION_IDLE_SECS").ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|s| *s > 0)
+        .map(std::time::Duration::from_secs)
+        .unwrap_or(server::SESSION_IDLE);
+
     // The HTTP port is the single-instance lock: bind it before publishing the hub endpoint.
     let http = TcpListener::bind(("127.0.0.1", port)).unwrap_or_else(|e| {
         eprintln!("mcp-chrome: failed to listen on 127.0.0.1:{port}: {e}");
@@ -124,7 +131,7 @@ fn serve(args: &[String]) {
         .stack_size(128 * 1024)
         .spawn(move || h.serve(bridge))
         .expect("spawn hub thread");
-    server::Server::new(hub, tool_timeout_ms).serve(http);
+    server::Server::new(hub, tool_timeout_ms, session_idle).serve(http);
 }
 
 // ------------------------------------------------------------------ graceful shutdown

@@ -38,6 +38,10 @@ struct Server {
 
 impl Server {
     fn start(tag: &str) -> Server {
+        Server::start_env(tag, &[])
+    }
+
+    fn start_env(tag: &str, env: &[(&str, &str)]) -> Server {
         let dir = std::env::temp_dir().join(format!("mcp-chrome-it-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -47,6 +51,7 @@ impl Server {
             .env("MCP_CHROME_BRIDGE_FILE", dir.join("run/bridge.json"))
             .env("MCP_CHROME_TOOL_TIMEOUT_MS", TOOL_TIMEOUT_MS.to_string())
             .env("CHROME_MCP_SCREENSHOT_DIR", dir.join("shots"))
+            .envs(env.iter().copied())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -276,6 +281,7 @@ fn respond(msg: Value, w: &Mutex<ChildStdin>, events: &Sender<Value>) {
             match msg["payload"]["name"].as_str().unwrap_or("") {
                 "echo" => reply(text(args["msg"].as_str().unwrap_or("").to_string())),
                 "args" => reply(text(args.to_string())),
+                "session" => reply(text(msg["payload"]["sessionId"].to_string())),
                 "image" => reply(text(
                     json!({"base64Data":"iVBORw0KGgo=","mimeType":"image/png","width":10})
                         .to_string(),
@@ -620,6 +626,34 @@ fn tool_calls_through_the_bridge() {
 }
 
 #[test]
+fn each_mcp_session_reaches_the_extension_under_its_own_id() {
+    let s = Server::start("sessions");
+    let a = Mcp::init(s.port);
+    let b = Mcp::init(s.port);
+    assert_ne!(a.sid, b.sid);
+    let ext = FakeExt::connect(&s);
+    let sent = |m: &Mcp| -> Value {
+        let r = m.call("session", json!({}));
+        serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    for _ in 0..3 {
+        assert_eq!(sent(&a), json!(a.sid));
+        assert_eq!(sent(&b), json!(b.sid));
+    }
+    // A batch carries the id on every call in it.
+    let (st, _, body) = a.post(&json!([
+        {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"session","arguments":{}}},
+        {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"session","arguments":{}}},
+    ]));
+    assert_eq!(st, 200, "{body}");
+    let v: Value = serde_json::from_str(&body).unwrap();
+    for r in v.as_array().unwrap() {
+        assert_eq!(r["result"]["content"][0]["text"], json!(a.sid).to_string());
+    }
+    ext.kill();
+}
+
+#[test]
 fn upload_spill_reaches_extension_as_file_path() {
     // Drive the host directly to inspect exactly what reaches the extension.
     let s = Server::start("spill");
@@ -810,4 +844,73 @@ fn host_exits_nonzero_without_hub_and_hub_rejects_bad_secret() {
             0o600
         );
     }
+}
+
+#[test]
+fn the_browser_hears_when_sessions_end_and_who_is_alive() {
+    // Idle 2 s so expiry shows up in the test.
+    let s = Server::start_env("closed", &[("MCP_CHROME_SESSION_IDLE_SECS", "2")]);
+    let a = Mcp::init(s.port);
+    let b = Mcp::init(s.port);
+    let ext = FakeExt::connect(&s);
+    // On connect the extension gets the list of live sessions.
+    let alive = ext.next_event("sessions_alive");
+    let mut ids: Vec<String> = serde_json::from_value(alive["sessionIds"].clone()).unwrap();
+    ids.sort();
+    let mut want = vec![a.sid.clone(), b.sid.clone()];
+    want.sort();
+    assert_eq!(ids, want);
+    // DELETE tells it right away.
+    let (st, _, _) = http(s.port, "DELETE", "/mcp", &[("mcp-session-id", &a.sid)], "");
+    assert_eq!(st, 200);
+    let closed = ext.next_event("session_closed");
+    assert_eq!(closed["sessionId"], json!(a.sid));
+    // An idle session is reported by the periodic sweep (idle 2 s, sweep every 30 s -> use the
+    // 404 path: a call with the expired id makes the server notice it at once).
+    thread::sleep(Duration::from_millis(2200));
+    let (st, _, _) = b.post(&json!({"jsonrpc":"2.0","id":9,"method":"tools/list"}));
+    assert_eq!(st, 404);
+    let closed = ext.next_event("session_closed");
+    assert_eq!(closed["sessionId"], json!(b.sid));
+    ext.kill();
+}
+
+#[test]
+fn check_update_endpoint_needs_the_bridge_secret() {
+    let s = Server::start("checkupdate");
+    // No browser yet: even with the secret there is nothing to ask.
+    let secret: String = {
+        let v: Value =
+            serde_json::from_str(&std::fs::read_to_string(s.bridge_file()).unwrap()).unwrap();
+        v["secret"].as_str().unwrap().to_string()
+    };
+    let (st, _, _) = http(s.port, "POST", "/internal/check-update", &[], "");
+    assert_eq!(st, 401, "no secret");
+    let (st, _, _) = http(
+        s.port,
+        "POST",
+        "/internal/check-update",
+        &[("x-bridge-secret", "wrong")],
+        "",
+    );
+    assert_eq!(st, 401, "wrong secret");
+    let (st, _, _) = http(
+        s.port,
+        "POST",
+        "/internal/check-update",
+        &[("x-bridge-secret", &secret)],
+        "",
+    );
+    assert_eq!(st, 503, "no bridge");
+    let ext = FakeExt::connect(&s);
+    let (st, _, _) = http(
+        s.port,
+        "POST",
+        "/internal/check-update",
+        &[("x-bridge-secret", &secret)],
+        "",
+    );
+    assert_eq!(st, 202);
+    ext.next_event("check_update");
+    ext.kill();
 }

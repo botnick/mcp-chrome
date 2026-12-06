@@ -1,5 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
+import { getAgentTab, sessionOf, withSession } from '../agent-workspace';
 import { TOOL_NAMES } from '@/common/tools';
 import { networkCaptureStartTool, networkCaptureStopTool } from './network-capture-web-request';
 import { networkDebuggerStartTool, networkDebuggerStopTool } from './network-capture-debugger';
@@ -59,6 +60,11 @@ function isDebuggerCaptureActive(): boolean {
 /**
  * Check if webRequest-based capture is active
  */
+function captureTabs(tool: unknown): number[] {
+  const data = (tool as { captureData?: Map<number, unknown> }).captureData;
+  return data instanceof Map ? Array.from(data.keys()) : [];
+}
+
 function isWebRequestCaptureActive(): boolean {
   return networkCaptureStartTool.captureData.size > 0;
 }
@@ -81,8 +87,16 @@ class NetworkCaptureTool extends BaseBrowserToolExecutor {
     }
 
     const wantBody = args?.needResponseBody === true;
-    const debuggerActive = isDebuggerCaptureActive();
-    const webActive = isWebRequestCaptureActive();
+    // A session only conflicts with a capture on its own tab (the tab this call will use): other
+    // sessions capture their tabs at the same time. Without a session, any capture conflicts.
+    let debuggerActive = isDebuggerCaptureActive();
+    let webActive = isWebRequestCaptureActive();
+    if (sessionOf(args)) {
+      const tabId =
+        typeof args.tabId === 'number' ? args.tabId : (await getAgentTab(sessionOf(args)))?.id;
+      debuggerActive = tabId !== undefined && captureTabs(networkDebuggerStartTool).includes(tabId);
+      webActive = tabId !== undefined && captureTabs(networkCaptureStartTool).includes(tabId);
+    }
 
     if (action === 'start') {
       return this.handleStart(args, wantBody, debuggerActive, webActive);
@@ -108,14 +122,19 @@ class NetworkCaptureTool extends BaseBrowserToolExecutor {
     const delegate = wantBody ? networkDebuggerStartTool : networkCaptureStartTool;
     const backend: NetworkCaptureBackend = wantBody ? 'debugger' : 'webRequest';
 
-    const result = await delegate.execute({
-      url: args.url,
-      maxCaptureTime: args.maxCaptureTime,
-      inactivityTimeout: args.inactivityTimeout,
-      includeStatic: args.includeStatic,
-      maxRequests: args.maxRequests,
-      tabId: args.tabId,
-    });
+    const result = await delegate.execute(
+      withSession(
+        {
+          url: args.url,
+          maxCaptureTime: args.maxCaptureTime,
+          inactivityTimeout: args.inactivityTimeout,
+          includeStatic: args.includeStatic,
+          maxRequests: args.maxRequests,
+          tabId: args.tabId,
+        },
+        sessionOf(args),
+      ),
+    );
 
     return decorateJsonResult(result, { backend, needResponseBody: wantBody });
   }
@@ -145,12 +164,18 @@ class NetworkCaptureTool extends BaseBrowserToolExecutor {
     }
 
     if (!backendToStop) {
+      if (sessionOf(args) && (isDebuggerCaptureActive() || isWebRequestCaptureActive())) {
+        return createErrorResponse(
+          "No network capture on this session's tab. Another session has one running; it is left alone " +
+            '(pass tabId to stop a capture on a specific tab).',
+        );
+      }
       return createErrorResponse('No active network captures found in any tab.');
     }
 
     const delegateStop =
       backendToStop === 'debugger' ? networkDebuggerStopTool : networkCaptureStopTool;
-    const result = await delegateStop.execute();
+    const result = await delegateStop.execute(args);
 
     return decorateJsonResult(result, {
       backend: backendToStop,

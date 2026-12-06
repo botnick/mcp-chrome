@@ -123,6 +123,80 @@ const SCREENSHOT_CONSTANTS = {
   readonly SCRIPT_INIT_DELAY: number;
 };
 
+// Chrome allows only MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND (2) captureVisibleTab calls per second for
+// the whole browser, so several sessions shooting at once would fail with a quota error. All
+// captures go through one queue that spaces them out (and retries once on the quota error).
+const CAPTURE_RATE_PER_SEC: number =
+  (chrome.tabs as any)?.MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND > 0
+    ? (chrome.tabs as any).MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND
+    : 2;
+// Sliding window: at most CAPTURE_RATE_PER_SEC calls in any CAPTURE_WINDOW_MS (a little over 1 s for safety),
+// so a burst from several sessions goes out at once instead of being spaced one by one.
+const CAPTURE_WINDOW_MS = 1080;
+let captureQueue: Promise<unknown> = Promise.resolve();
+let lastCaptureAt = 0;
+const recentCaptureStarts: number[] = [];
+
+function captureWaitMs(now: number): number {
+  while (recentCaptureStarts.length && now - recentCaptureStarts[0] >= CAPTURE_WINDOW_MS) {
+    recentCaptureStarts.shift();
+  }
+  if (recentCaptureStarts.length < CAPTURE_RATE_PER_SEC) return 0;
+  return (
+    recentCaptureStarts[recentCaptureStarts.length - CAPTURE_RATE_PER_SEC] + CAPTURE_WINDOW_MS - now
+  );
+}
+// A window that gets no frames (fully covered, minimized, throttled by the compositor) never answers
+// captureVisibleTab; waiting long for it stalls every session behind the shared queue. Give it a short
+// deadline and remember the window as "slow" so the next shots go straight to CDP for a while.
+const CAPTURE_TIMEOUT_MS = 2500;
+const SLOW_WINDOW_TTL_MS = 60_000;
+const slowWindows = new Map<number, number>();
+
+interface CaptureInfo {
+  path?: 'captureVisibleTab' | 'cdp' | 'cdp-slow-window';
+  queueMs?: number;
+  captureMs?: number;
+  fallbackReason?: string;
+}
+
+function captureVisibleTabPaced(windowId: number, info?: CaptureInfo): Promise<string> {
+  const enqueuedAt = Date.now();
+  const run = captureQueue
+    .catch(() => undefined)
+    .then(async () => {
+      for (let attempt = 0; ; attempt++) {
+        const wait = captureWaitMs(Date.now());
+        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+        lastCaptureAt = Date.now();
+        recentCaptureStarts.push(lastCaptureAt);
+        if (info) info.queueMs = lastCaptureAt - enqueuedAt;
+        try {
+          // A capture that never returns (window not rendering) must not block the queue.
+          return await new Promise<string>((resolve, reject) => {
+            const timer = setTimeout(
+              () => reject(new Error(`captureVisibleTab timed out after ${CAPTURE_TIMEOUT_MS}ms`)),
+              CAPTURE_TIMEOUT_MS,
+            );
+            chrome.tabs.captureVisibleTab(windowId, { format: 'png' }).then(
+              (v) => (
+                clearTimeout(timer),
+                info && (info.captureMs = Date.now() - lastCaptureAt),
+                resolve(v)
+              ),
+              (e) => (clearTimeout(timer), reject(e)),
+            );
+          });
+        } catch (e) {
+          if (attempt < 2 && /MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND/.test(String(e))) continue;
+          throw e;
+        }
+      }
+    });
+  captureQueue = run;
+  return run;
+}
+
 // Adjust CAPTURE_STITCH_DELAY_MS to respect Chrome's capture rate if available in runtime
 // Some TS typings don't expose MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND; use a safe cast with a sane fallback.
 const __MAX_CAP_RATE: number | undefined = (chrome.tabs as any)
@@ -245,6 +319,8 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
       }
     }
 
+    const startedAt = Date.now();
+    const captureInfo: CaptureInfo = {};
     let finalImageDataUrl: string | undefined;
     let finalImageWidthCss: number | undefined;
     let finalImageHeightCss: number | undefined;
@@ -355,7 +431,11 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
         } else {
           // Visible area only
           this.logInfo('Capturing visible area...');
-          finalImageDataUrl = await this.captureViewport(tab, pageDetails.devicePixelRatio);
+          finalImageDataUrl = await this.captureViewport(
+            tab,
+            pageDetails.devicePixelRatio,
+            captureInfo,
+          );
           finalImageWidthCss = pageDetails.viewportWidth;
           finalImageHeightCss = pageDetails.viewportHeight;
         }
@@ -370,7 +450,9 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
       // anything larger gets silently downsampled by the model, which breaks click coordinates.
       // Full-page/element captures cap width 1280, height 8000 and ~4 MB (API limits).
       const isViewportShot = !fullPage && !selector;
+      const beforeEncode = Date.now();
       const image = await encodeForModel(finalImageDataUrl, isViewportShot);
+      const encodeMs = Date.now() - beforeEncode;
 
       // Coordinates given in image space are scaled back to viewport CSS pixels by
       // chrome_computer, so record the REAL image size (not the viewport size).
@@ -405,6 +487,8 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
           ? 'use pixel coordinates of this image; they are mapped to the page automatically'
           : 'not a viewport capture: do not click by coordinates from this image',
       };
+      // Where the time went, so a slow screenshot can be explained from the answer alone.
+      payload.timing = { totalMs: Date.now() - startedAt, encodeMs, ...captureInfo };
       if (image.reduced) {
         payload.note =
           'image was downscaled/compressed to stay within model image limits; use maxHeight or selector for detail';
@@ -461,15 +545,34 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
    *   return the focused tab's pixels). Clipped to the layout viewport and scaled by DPR so the
    *   result matches captureVisibleTab and the crop/stitch math stays valid.
    */
-  private async captureViewport(tab: chrome.tabs.Tab, dpr?: number): Promise<string> {
+  private async captureViewport(
+    tab: chrome.tabs.Tab,
+    dpr?: number,
+    info: CaptureInfo = {},
+  ): Promise<string> {
     const tabId = tab.id!;
     const fresh = await this.getTabOrThrow(tabId);
-    if (fresh.active) {
-      const dataUrl = await chrome.tabs.captureVisibleTab(fresh.windowId, { format: 'png' });
-      if (!dataUrl) throw new Error(`captureVisibleTab returned empty data for tab ${tabId}`);
-      return dataUrl;
+    const slowUntil = slowWindows.get(fresh.windowId) ?? 0;
+    if (fresh.active && slowUntil > Date.now()) {
+      info.fallbackReason = 'window was slow recently';
+    } else if (fresh.active) {
+      try {
+        const dataUrl = await captureVisibleTabPaced(fresh.windowId, info);
+        if (dataUrl) {
+          slowWindows.delete(fresh.windowId);
+          info.path = 'captureVisibleTab';
+          return dataUrl;
+        }
+      } catch (e) {
+        // Window not rendering for captureVisibleTab: fall back to CDP below, skip it for a while.
+        slowWindows.set(fresh.windowId, Date.now() + SLOW_WINDOW_TTL_MS);
+        info.fallbackReason = String(e instanceof Error ? e.message : e).slice(0, 120);
+        console.warn(`captureVisibleTab failed for tab ${tabId}, trying CDP:`, e);
+      }
     }
-    return await withTimeout(
+    info.path = fresh.active && !info.fallbackReason ? 'captureVisibleTab' : 'cdp';
+    const cdpStart = Date.now();
+    const result = await withTimeout(
       cdpSessionManager.withSession(tabId, 'screenshot', async () => {
         const params: Record<string, unknown> = { format: 'png', fromSurface: true };
         if (typeof dpr === 'number' && dpr > 0) {
@@ -505,6 +608,8 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
             '(Chrome may not render hidden tabs). Activate it with chrome_switch_tab and retry.',
         ),
     );
+    info.captureMs = Date.now() - cdpStart;
+    return result;
   }
 
   /**

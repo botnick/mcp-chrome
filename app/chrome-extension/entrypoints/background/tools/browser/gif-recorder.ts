@@ -35,6 +35,7 @@ import {
   type ActionMetadata,
   type GifEnhancedRenderingConfig,
 } from './gif-auto-capture';
+import { getAgentTab, sessionOf } from '../agent-workspace';
 
 // ============================================================================
 // Constants
@@ -630,7 +631,7 @@ class GifRecorderTool extends BaseBrowserToolExecutor {
       switch (action) {
         case 'start': {
           // Fixed-FPS mode: captures frames at regular intervals
-          const tab = await this.resolveTargetTab(args.tabId);
+          const tab = await this.resolveTargetTab(args);
           if (!tab?.id) {
             return createErrorResponse(
               typeof args.tabId === 'number'
@@ -679,7 +680,7 @@ class GifRecorderTool extends BaseBrowserToolExecutor {
 
         case 'auto_start': {
           // Auto-capture mode: captures frames when tools succeed
-          const tab = await this.resolveTargetTab(args.tabId);
+          const tab = await this.resolveTargetTab(args);
           if (!tab?.id) {
             return createErrorResponse(
               typeof args.tabId === 'number'
@@ -752,7 +753,7 @@ class GifRecorderTool extends BaseBrowserToolExecutor {
 
         case 'capture': {
           // Manual frame capture in auto mode
-          const tab = await this.resolveTargetTab(args.tabId);
+          const tab = await this.resolveTargetTab(args);
           if (!tab?.id) {
             return createErrorResponse(
               typeof args.tabId === 'number'
@@ -1028,7 +1029,7 @@ class GifRecorderTool extends BaseBrowserToolExecutor {
             }
 
             // Resolve target tab
-            const tab = await this.resolveTargetTab(args.tabId);
+            const tab = await this.resolveTargetTab(args);
             if (!tab?.id) {
               return createErrorResponse(
                 typeof args.tabId === 'number'
@@ -1211,10 +1212,13 @@ class GifRecorderTool extends BaseBrowserToolExecutor {
     );
   }
 
-  private async resolveTargetTab(tabId?: number): Promise<chrome.tabs.Tab | null> {
-    if (typeof tabId === 'number') {
-      return this.tryGetTab(tabId);
+  private async resolveTargetTab(args: { tabId?: number }): Promise<chrome.tabs.Tab | null> {
+    if (typeof args.tabId === 'number') {
+      return this.tryGetTab(args.tabId);
     }
+    // A caller with an MCP session id only ever acts on its own tab, never the active one.
+    const sid = sessionOf(args);
+    if (sid) return getAgentTab(sid);
     try {
       return await this.getActiveTabOrThrow();
     } catch {

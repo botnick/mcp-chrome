@@ -1,6 +1,6 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
 import { BaseBrowserToolExecutor } from '../base-browser';
-import { openAgentTab } from '../agent-workspace';
+import { agentOwnedTabs, openAgentTab, sessionOf } from '../agent-workspace';
 import { TOOL_NAMES } from '@/common/tools';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 
@@ -39,7 +39,7 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
 
     try {
       // Get tab to fetch content from
-      let tab;
+      let tab: chrome.tabs.Tab;
 
       if (typeof explicitTabId === 'number') {
         tab = await this.getTabOrThrow(explicitTabId);
@@ -49,12 +49,18 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
         const allTabs = await chrome.tabs.query({});
 
         // Find tab with matching URL
-        const matchingTabs = allTabs.filter((t) => {
-          // Normalize URLs for comparison (remove trailing slashes)
-          const tabUrl = t.url?.endsWith('/') ? t.url.slice(0, -1) : t.url;
-          const targetUrl = url.endsWith('/') ? url.slice(0, -1) : url;
-          return tabUrl === targetUrl;
-        });
+        // Only the agent's own tabs are reused (the caller's own tab for a session, any "MCP"
+        // group tab otherwise): a tab the user is working in is never picked up by URL.
+        const sid = sessionOf(args);
+        const matchingTabs = await agentOwnedTabs(
+          allTabs.filter((t) => {
+            // Normalize URLs for comparison (remove trailing slashes)
+            const tabUrl = t.url?.endsWith('/') ? t.url.slice(0, -1) : t.url;
+            const targetUrl = url.endsWith('/') ? url.slice(0, -1) : url;
+            return tabUrl === targetUrl;
+          }),
+          sid,
+        );
 
         if (matchingTabs.length > 0) {
           // Use existing tab
@@ -63,9 +69,10 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
         } else {
           // Create new tab with the URL
           console.log(`No existing tab found with URL: ${url}, creating new tab`);
-          tab = background
-            ? await openAgentTab(url)
-            : await chrome.tabs.create({ url, active: true });
+          tab =
+            background || sid
+              ? await openAgentTab(url, sid)
+              : await chrome.tabs.create({ url, active: true });
 
           // Wait for page to load
           console.log('Waiting for page to load...');
@@ -93,11 +100,14 @@ class WebFetcherTool extends BaseBrowserToolExecutor {
         await chrome.windows.update(tab.windowId, { focused: true });
       }
 
+      // The tab object may predate the page load (just opened, or still navigating): read it again
+      const live = await chrome.tabs.get(tab.id).catch(() => null);
+
       // Prepare result object
       const result: any = {
         success: true,
-        url: tab.url,
-        title: tab.title,
+        url: live?.url ?? tab.url,
+        title: live?.title ?? tab.title,
       };
 
       await this.injectContentScript(tab.id, ['inject-scripts/web-fetcher-helper.js']);

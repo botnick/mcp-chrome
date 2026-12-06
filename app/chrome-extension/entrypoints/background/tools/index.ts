@@ -3,9 +3,17 @@ import type { ToolResult } from '@/common/tool-handler';
 import { ERROR_MESSAGES } from '@/common/constants';
 import { TOOL_SCHEMAS, type ToolName } from '@/common/tools';
 import * as browserTools from './browser';
+import { callEnded, callStarted } from '../self-update';
+import { claimIfOrphan } from '../session-sweep';
 import { shouldSettle, waitForSettle } from './settle';
 import { normalizeTargetArgs, toolBudgetMs, withTimeout, TimeoutError } from './tool-guards';
-import { resolveDefaultTab, setAgentTab } from './agent-workspace';
+import {
+  NO_SESSION_TAB_MESSAGE,
+  resolveDefaultTab,
+  setAgentTab,
+  showSessionWindow,
+  withSession,
+} from './agent-workspace';
 
 type BrowserTool = (typeof browserTools)[keyof typeof browserTools];
 
@@ -33,6 +41,8 @@ for (const { name } of TOOL_SCHEMAS) {
 export interface ToolCallParam {
   name: string;
   args: any;
+  /** MCP session of the caller (HTTP clients); absent for stdio and the extension's own UI. */
+  sessionId?: string;
 }
 
 /**
@@ -113,12 +123,14 @@ function annotateTabId(result: ToolResult, tabId: number): ToolResult {
 /**
  * Handle tool execution.
  * - tabId/windowId/frameId given as numeric strings are coerced; junk is rejected.
- * - Tab-scoped tools without tabId act on the agent's own tab (agent-workspace).
+ * - Tab-scoped tools without tabId act on the agent's own tab (agent-workspace); for a
+ *   caller with a session id that is the session's own tab, and when it has none the call
+ *   fails instead of touching someone else's tab.
  * - execute() runs under a per-call deadline (see toolBudgetMs) so one hung call cannot
  *   hold the bridge until the server's 120s timeout. The post-action settle wait runs
  *   after it with its own 4s wall-clock cap (settle.ts), outside the budget.
  */
-export const handleCallTool = async (param: ToolCallParam) => {
+const runCallTool = async (param: ToolCallParam) => {
   const tool = toolsMap.get(param.name);
   if (!tool) {
     return createErrorResponse(`Tool ${param.name} not found`);
@@ -126,14 +138,25 @@ export const handleCallTool = async (param: ToolCallParam) => {
 
   let args: any;
   let defaultedTabId: number | undefined;
+  const sessionId =
+    typeof param.sessionId === 'string' && param.sessionId ? param.sessionId : undefined;
   try {
-    args = normalizeTargetArgs(param.args ?? {});
+    args = withSession(normalizeTargetArgs(param.args ?? {}), sessionId);
     if (wantsDefaultTab(param.name, args)) {
-      const tab = await resolveDefaultTab();
+      const tab = await resolveDefaultTab(sessionId);
       if (tab && typeof tab.id === 'number') {
         defaultedTabId = tab.id;
         args = { ...args, tabId: tab.id };
+      } else if (sessionId) {
+        // A session never falls back to a tab that is not its own.
+        return createErrorResponse(NO_SESSION_TAB_MESSAGE);
       }
+    }
+    // The session's own window may have been minimized by the user: it cannot render like that.
+    if (sessionId && typeof args?.tabId === 'number') {
+      await showSessionWindow(sessionId, args.tabId);
+      // A tab named by tabId that the sweeper was about to close as an orphan becomes this session's.
+      await claimIfOrphan(sessionId, args.tabId);
     }
   } catch (error) {
     return createErrorResponse(error instanceof Error ? error.message : String(error));
@@ -160,7 +183,7 @@ export const handleCallTool = async (param: ToolCallParam) => {
       if (defaultedTabId !== undefined) {
         result = annotateTabId(result, defaultedTabId);
       } else if (typeof args?.tabId === 'number' && SETS_AGENT_TAB.has(param.name)) {
-        await setAgentTab(args.tabId);
+        await setAgentTab(args.tabId, sessionId);
       }
     }
     return result;
@@ -169,5 +192,15 @@ export const handleCallTool = async (param: ToolCallParam) => {
     return createErrorResponse(
       error instanceof Error ? error.message : ERROR_MESSAGES.TOOL_EXECUTION_FAILED,
     );
+  }
+};
+
+/** Run a tool call; the self-updater counts it so it never reloads the extension in the middle of one. */
+export const handleCallTool = async (param: ToolCallParam) => {
+  callStarted();
+  try {
+    return await runCallTool(param);
+  } finally {
+    callEnded();
   }
 };

@@ -49,6 +49,32 @@ MCP client ──HTTP──▶ mcp-chrome serve (127.0.0.1:12306/mcp, background
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
+## Several agents, one browser
+
+Every MCP session (one per connected client) works in windows of its own, so any number of agents can
+share one Chrome without driving each other's tabs:
+
+- The first `chrome_navigate` of a session opens an unfocused normal window with the page in a tab
+  group titled "MCP". A tool call without `tabId` acts on that session's current tab. Until the session
+  has one it acts on the tab you are looking at, as before ("summarize this page" still works), but
+  never on another session's tab, and `chrome_navigate` opens the session's own window instead of
+  navigating yours.
+- `chrome_navigate` takes `newWindow` (another window of the same session), `newTab` (an extra tab in
+  the session's own window, other tabs untouched) and `width`/`height`.
+- A session never navigates a tab it did not open, and never touches another session's tab, unless it
+  names that tab by `tabId`.
+  `chrome_close_tabs` with `url` closes only the session's own tabs.
+- When a session ends (DELETE, idle expiry, eviction) the server tells the extension and the tabs it
+  opened are closed. After a server restart, tabs of sessions that no longer exist are closed after
+  a grace period (30 minutes by default); a client that comes back can name its old tab by `tabId`
+  and keep working in it. The user's own tabs, and the last normal window, are never closed.
+- Screenshots from several sessions go through one queue, because Chrome allows two
+  `captureVisibleTab` calls per second in the whole browser. The answer carries a `timing` field.
+- The extension can update itself without restarting Chrome (`POST /internal/check-update`).
+
+Server options: `--session-idle-secs N` (`MCP_CHROME_SESSION_IDLE_SECS`, default 21600),
+`MCP_CHROME_ORPHAN_GRACE_SECS` (default 1800).
+
 ## Supported platforms
 
 | OS                  | Architectures                    | Browsers                                      | Background service      |
