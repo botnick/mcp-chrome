@@ -6,6 +6,34 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ## [Unreleased]
 
+### Added
+
+- Tabs of MCP sessions that are gone are closed. The server sends `session_closed` when a session is
+  deleted, expires or is evicted, and `sessions_alive` on connect and every 30 seconds; the extension
+  closes the tabs the session opened, and closes the tabs of unknown sessions (server restarted) or
+  restored "MCP"-group tabs (browser restarted) after a grace period, unless a session claims one by
+  `tabId`. Session idle time is `--session-idle-secs` / `MCP_CHROME_SESSION_IDLE_SECS`, the grace
+  period `MCP_CHROME_ORPHAN_GRACE_SECS`. Tabs of the user, tabs outside an "MCP" group and the last
+  normal window are never closed.
+- `chrome_navigate` `newTab`: open an extra tab in the session's own window without touching its
+  other tabs; `windowId` of one of the session's own windows does the same.
+- The extension reloads itself when Chrome has an update waiting and no tool call is running; the
+  server endpoint `POST /internal/check-update` (header `x-bridge-secret`) asks the browser to check
+  now. Session state survives the reload (mirrored in `chrome.storage.local`).
+- `chrome_screenshot` answers with a `timing` field (queue wait, capture path, capture and encode
+  time).
+
+### Fixed
+
+- `chrome_navigate` with `back` / `forward` failed with "Cannot find a next page in history" on tabs
+  that do have history; it now falls back to `history.go` when `chrome.tabs.goBack`/`goForward`
+  refuse, and says plainly when there is no such page.
+- Tool descriptions and schemas match the per-session behaviour (tab and window defaults,
+  `chrome_close_tabs` forms, screenshot paths).
+- Screenshots from several sessions: the capture limiter is a sliding window (two per second) instead
+  of a fixed gap, and a window that does not answer is given 2.5 s instead of 8 s and then captured
+  through the debugger.
+
 ### Changed
 
 - MCP sessions get windows of their own. The server sends the session id with every tool call;
