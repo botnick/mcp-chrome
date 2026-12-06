@@ -8,6 +8,15 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ### Fixed
 
+- `chrome_upload_file` failed on pages where Chrome refuses `DOM.setFileInputFiles` ("Not allowed", the
+  extension has no access to file URLs), and `base64Data` / `fileUrl` always answered "Failed to
+  prepare file for upload": the extension waited for the host's answer with `chrome.runtime.onMessage`,
+  which a service worker never receives from itself. The host's answer is now delivered directly and
+  its error text reaches the caller. When the debugger upload is refused, the bytes (read from the host
+  in chunks) are put into the input from inside the page (File, DataTransfer, `input` and `change`
+  events); up to 50 MB. The answer reports `method: "cdp" | "datatransfer"`. Temp files the host made
+  are removed afterwards.
+
 - `chrome_navigate` with `refresh: true`, or `url: "back"` / `"forward"`, and no `tabId` / `windowId`,
   from a session whose own tabs had all been closed, reloaded or moved back in the tab the user was
   looking at. It now fails with an error and leaves that tab alone. A session that has not had a tab

@@ -53,8 +53,15 @@ pub fn handle(p: &Value) -> Option<Value> {
         }
         "readBase64File" => match str_field(p, "filePath") {
             None => err("filePath is required"),
-            Some(path) => read_base64(Path::new(path))
-                .unwrap_or_else(|e| err(format!("Failed to read file: {e}"))),
+            Some(path) => {
+                // optional chunk: offset (default 0) and length (bytes); without length the whole file
+                let slice = p
+                    .get("length")
+                    .and_then(Value::as_u64)
+                    .map(|len| (p.get("offset").and_then(Value::as_u64).unwrap_or(0), len));
+                read_base64(Path::new(path), slice)
+                    .unwrap_or_else(|e| err(format!("Failed to read file: {e}")))
+            }
         },
         "cleanupFile" => match str_field(p, "filePath") {
             None => err("filePath is required"),
@@ -137,15 +144,34 @@ fn verify(path: &Path) -> Result<Value, String> {
     Ok(ok_file(path, meta.len()))
 }
 
-fn read_base64(path: &Path) -> Result<Value, String> {
+/// Whole file, or the slice `[offset, offset + length)` when the caller asks for one: a
+/// host-to-browser native message is limited to 1 MB, so a big file is read in chunks.
+fn read_base64(path: &Path, slice: Option<(u64, u64)>) -> Result<Value, String> {
+    use std::io::{Read, Seek, SeekFrom};
     let meta =
         fs::metadata(path).map_err(|_| format!("File does not exist: {}", path.display()))?;
     if !meta.is_file() {
         return Err(format!("Path is not a file: {}", path.display()));
     }
-    let data = fs::read(path).map_err(|e| e.to_string())?;
+    let data = match slice {
+        None => fs::read(path).map_err(|e| e.to_string())?,
+        Some((offset, length)) => {
+            let mut f = fs::File::open(path).map_err(|e| e.to_string())?;
+            f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+            let mut buf = Vec::new();
+            f.take(length)
+                .read_to_end(&mut buf)
+                .map_err(|e| e.to_string())?;
+            buf
+        }
+    };
     let mut v = ok_file(path, meta.len());
     v["base64Data"] = json!(b64_encode(&data));
+    if let Some((offset, _)) = slice {
+        v["offset"] = json!(offset);
+        v["length"] = json!(data.len());
+        v["eof"] = json!(offset + data.len() as u64 >= meta.len());
+    }
     Ok(v)
 }
 
@@ -165,6 +191,15 @@ fn cleanup(path: &Path) -> Value {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return err(format!("Failed to cleanup file: {e}")),
+    }
+    // a spilled upload lives in its own `spill-*` directory: remove it with its file
+    if let Some(parent) = path.parent() {
+        if parent
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("spill-"))
+        {
+            let _ = fs::remove_dir(parent);
+        }
     }
     json!({"success": true, "message": "File cleaned up successfully"})
 }
@@ -225,6 +260,10 @@ mod tests {
         let p = r["filePath"].as_str().unwrap().to_string();
         let expected = Path::new("chrome-mcp-uploads").join("t-mcp-unit.txt");
         assert!(Path::new(&p).ends_with(&expected), "{p}");
+        let chunk =
+            handle(&json!({"action":"readBase64File","filePath":p,"offset":1,"length":1})).unwrap();
+        assert_eq!(chunk["offset"], json!(1));
+        assert_eq!(chunk["length"], json!(1));
         let rb = handle(&json!({"action":"readBase64File","filePath":p})).unwrap();
         assert_eq!(rb["base64Data"], json!("aGk="));
         assert_eq!(

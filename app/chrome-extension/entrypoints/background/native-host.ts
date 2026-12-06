@@ -4,10 +4,18 @@ import { BACKGROUND_MESSAGE_TYPES, NativeMessageType } from '@/common/message-ty
 import { NATIVE_HOST, STORAGE_KEYS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '@/common/constants';
 import { handleCallTool } from './tools';
 import { acquireKeepalive } from './keepalive-manager';
+import { deliverFileOperationResponse, setNativeSender } from './file-ops';
 
 const LOG_PREFIX = '[NativeHost]';
 
 let nativePort: chrome.runtime.Port | null = null;
+
+// File operations (see file-ops.ts) are written to the native port from here.
+setNativeSender((message) => {
+  if (!nativePort) return false;
+  nativePort.postMessage(message);
+  return true;
+});
 
 // ==================== Reconnect Configuration ====================
 
@@ -442,10 +450,8 @@ export function connectNativeHost(port: number = NATIVE_HOST.DEFAULT_PORT): bool
       } else if (message.type === 'sessions_alive') {
         void onSessionsAlive(message.sessionIds, message.orphanGraceSecs);
       } else if (message.type === 'file_operation_response') {
-        // Forward file operation response back to the requesting tool
-        chrome.runtime.sendMessage(message).catch(() => {
-          // Ignore if no listeners
-        });
+        // The answer to a file operation a tool is waiting for (file-ops.ts)
+        deliverFileOperationResponse(message);
       }
     });
 
