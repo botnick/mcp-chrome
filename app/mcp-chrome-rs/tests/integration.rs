@@ -45,23 +45,37 @@ impl Server {
         let dir = std::env::temp_dir().join(format!("mcp-chrome-it-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let port = free_port();
-        let child = Command::new(BIN)
-            .args(["serve", "--port", &port.to_string()])
-            .env("MCP_CHROME_BRIDGE_FILE", dir.join("run/bridge.json"))
-            .env("MCP_CHROME_TOOL_TIMEOUT_MS", TOOL_TIMEOUT_MS.to_string())
-            .env("CHROME_MCP_SCREENSHOT_DIR", dir.join("shots"))
-            .envs(env.iter().copied())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let s = Server { child, port, dir };
-        wait_for(
-            || s.get("/ping").0 == 200 && s.bridge_file().exists(),
-            "server up",
-        );
-        s
+        // free_port() releases the port before the server binds it, so another test's server or
+        // an outgoing connection can take it meanwhile. The server then exits at once (the HTTP
+        // port is its single-instance lock), and /ping may even answer from the other server:
+        // start again on a new port instead of waiting out the timeout.
+        let bridge = dir.join("run/bridge.json");
+        for _ in 0..5 {
+            let port = free_port();
+            let mut child = Command::new(BIN)
+                .args(["serve", "--port", &port.to_string()])
+                .env("MCP_CHROME_BRIDGE_FILE", &bridge)
+                .env("MCP_CHROME_TOOL_TIMEOUT_MS", TOOL_TIMEOUT_MS.to_string())
+                .env("CHROME_MCP_SCREENSHOT_DIR", dir.join("shots"))
+                .envs(env.iter().copied())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let start = Instant::now();
+            // Exited: lost the port race, so try the next port.
+            while child.try_wait().unwrap().is_none() {
+                if http(port, "GET", "/ping", &[], "").0 == 200 && bridge.exists() {
+                    return Server { child, port, dir };
+                }
+                if start.elapsed() > Duration::from_secs(30) {
+                    let _ = child.kill();
+                    panic!("timed out waiting for server up");
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        panic!("server did not start after 5 ports");
     }
 
     fn bridge_file(&self) -> PathBuf {
