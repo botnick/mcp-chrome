@@ -6,6 +6,14 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ## [Unreleased]
 
+### Fixed
+
+- `chrome_handle_download` timed out when the file had already finished downloading before the call
+  (a download usually completes within a second of the click). It now also looks at downloads that
+  started within `sinceMs` (default 60000, 0 = only ones still running or started later), newest
+  match first: a finished one is returned at once with `alreadyFinished: true`, a running one is
+  waited for, an interrupted one is an error that says so. Calling it before the click still works.
+
 ## [0.3.0] - 2026-12-06
 
 Upgrade the server binary and the extension together. Mixed versions keep working, with the 0.2.0
