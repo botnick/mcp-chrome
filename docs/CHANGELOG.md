@@ -6,6 +6,13 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ## [Unreleased]
 
+### Fixed
+
+- `chrome_gif_recorder` has one recorder (and one cached GIF) for the whole extension, and any session could
+  stop, clear or export the recording another session had started. The session that starts a recording now
+  owns it: another session gets an error for `stop`, `clear`, `export` and `capture` while it is in use, and
+  `status` answers with `ownedByAnotherSession: true`. Starting while another recording runs was already refused.
+
 ## [0.3.1] - 2026-12-06
 
 Upgrade the server binary and the extension together. With a 0.3.0 server, the in-page upload of
