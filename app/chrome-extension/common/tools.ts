@@ -300,7 +300,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   {
     name: TOOL_NAMES.BROWSER.NAVIGATE,
     description:
-      'Navigate to a URL, refresh a tab, or go back/forward. An MCP session works in windows of its own: the first call opens an unfocused window (tab in a group titled "MCP"), later calls without tabId navigate the session\'s current tab. newWindow/width/height open another window of the session; newTab (or windowId of one of its own windows) opens an extra tab in it and leaves the other tabs untouched. A session never navigates a tab it did not open unless you pass that tabId. Returns tabId and windowId — pass tabId to other tools. Bare hosts get a scheme (example.com -> https://, localhost/IPs -> http://).',
+      'Navigate to a URL, refresh a tab, or go back/forward. An MCP session works in windows of its own: the first call opens an unfocused window (tab in a group titled "MCP"), later calls without tabId navigate the session\'s current tab. newWindow/width/height open another window of the session; newTab (or windowId of one of its own windows) opens an extra tab in it and leaves the other tabs untouched. A url never loads in a tab the session did not open unless you pass that tabId. refresh and back/forward without tabId act on the session\'s current tab; a session that has not had a tab yet acts on the tab the user is looking at ("refresh this page"), and one whose tabs are all closed gets an error. Returns tabId and windowId — pass tabId to other tools. Bare hosts get a scheme (example.com -> https://, localhost/IPs -> http://).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -347,7 +347,7 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
         refresh: {
           type: 'boolean',
           description:
-            "Reload the target tab (tabId, else the session's current tab) instead of navigating. When true, url is ignored. Defaults to false",
+            "Reload the target tab (tabId, else the session's current tab; before the session has had a tab, the tab the user is looking at) instead of navigating. When true, url is ignored. Defaults to false",
         },
       },
       required: [],
