@@ -13,6 +13,7 @@ import {
   sessionHadTab,
   sessionOf,
   setAgentTab,
+  tabOwner,
   windowOwner,
 } from '../agent-workspace';
 
@@ -153,6 +154,12 @@ interface NavigateToolParams {
 /**
  * Tool for navigating to URLs in browser tabs or windows
  */
+/** Did a different session open this tab (is it in that session's list)? */
+async function openedByAnotherSession(tabId: number, sessionId: string): Promise<boolean> {
+  const owner = await tabOwner(tabId);
+  return !!owner && owner !== sessionId;
+}
+
 class NavigateTool extends BaseBrowserToolExecutor {
   readonly name = TOOL_NAMES.BROWSER.NAVIGATE;
 
@@ -452,7 +459,13 @@ class NavigateTool extends BaseBrowserToolExecutor {
             windowId: typeof windowId === 'number' ? windowId : undefined,
           });
           message = "Opened URL in a new tab of the session's own window (MCP group)";
-        } else if (agentTab?.id !== undefined && (await isAgentGroupTab(agentTab))) {
+        } else if (
+          agentTab?.id !== undefined &&
+          (await isAgentGroupTab(agentTab)) &&
+          // The session's current tab can be one another live session opened (it named it by tabId):
+          // a url is never loaded into that, the session opens a tab of its own instead.
+          !(await openedByAnotherSession(agentTab.id, sid))
+        ) {
           const before = { url: agentTab.url };
           await chrome.tabs.update(agentTab.id, { url });
           target = await settledTab(agentTab.id, before);
