@@ -237,6 +237,11 @@ impl Hub {
         }
     }
 
+    /// Generation number of the attached browser bridge (0 = none); changes on every reconnect.
+    pub fn bridge_gen(&self) -> u64 {
+        self.active.lock().unwrap().as_ref().map_or(0, |b| b.gen)
+    }
+
     pub fn is_connected(&self) -> bool {
         self.active.lock().unwrap().is_some()
     }

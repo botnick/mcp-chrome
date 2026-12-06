@@ -38,6 +38,10 @@ struct Server {
 
 impl Server {
     fn start(tag: &str) -> Server {
+        Server::start_env(tag, &[])
+    }
+
+    fn start_env(tag: &str, env: &[(&str, &str)]) -> Server {
         let dir = std::env::temp_dir().join(format!("mcp-chrome-it-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -47,6 +51,7 @@ impl Server {
             .env("MCP_CHROME_BRIDGE_FILE", dir.join("run/bridge.json"))
             .env("MCP_CHROME_TOOL_TIMEOUT_MS", TOOL_TIMEOUT_MS.to_string())
             .env("CHROME_MCP_SCREENSHOT_DIR", dir.join("shots"))
+            .envs(env.iter().copied())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -839,4 +844,33 @@ fn host_exits_nonzero_without_hub_and_hub_rejects_bad_secret() {
             0o600
         );
     }
+}
+
+#[test]
+fn the_browser_hears_when_sessions_end_and_who_is_alive() {
+    // Idle 2 s so expiry shows up in the test.
+    let s = Server::start_env("closed", &[("MCP_CHROME_SESSION_IDLE_SECS", "2")]);
+    let a = Mcp::init(s.port);
+    let b = Mcp::init(s.port);
+    let ext = FakeExt::connect(&s);
+    // On connect the extension gets the list of live sessions.
+    let alive = ext.next_event("sessions_alive");
+    let mut ids: Vec<String> = serde_json::from_value(alive["sessionIds"].clone()).unwrap();
+    ids.sort();
+    let mut want = vec![a.sid.clone(), b.sid.clone()];
+    want.sort();
+    assert_eq!(ids, want);
+    // DELETE tells it right away.
+    let (st, _, _) = http(s.port, "DELETE", "/mcp", &[("mcp-session-id", &a.sid)], "");
+    assert_eq!(st, 200);
+    let closed = ext.next_event("session_closed");
+    assert_eq!(closed["sessionId"], json!(a.sid));
+    // An idle session is reported by the periodic sweep (idle 2 s, sweep every 30 s -> use the
+    // 404 path: a call with the expired id makes the server notice it at once).
+    thread::sleep(Duration::from_millis(2200));
+    let (st, _, _) = b.post(&json!({"jsonrpc":"2.0","id":9,"method":"tools/list"}));
+    assert_eq!(st, 404);
+    let closed = ext.next_event("session_closed");
+    assert_eq!(closed["sessionId"], json!(b.sid));
+    ext.kill();
 }

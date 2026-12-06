@@ -3,6 +3,7 @@ import type { ToolResult } from '@/common/tool-handler';
 import { ERROR_MESSAGES } from '@/common/constants';
 import { TOOL_SCHEMAS, type ToolName } from '@/common/tools';
 import * as browserTools from './browser';
+import { claimIfOrphan } from '../session-sweep';
 import { shouldSettle, waitForSettle } from './settle';
 import { normalizeTargetArgs, toolBudgetMs, withTimeout, TimeoutError } from './tool-guards';
 import {
@@ -151,8 +152,11 @@ export const handleCallTool = async (param: ToolCallParam) => {
       }
     }
     // The session's own window may have been minimized by the user: it cannot render like that.
-    if (sessionId && typeof args?.tabId === 'number')
+    if (sessionId && typeof args?.tabId === 'number') {
       await showSessionWindow(sessionId, args.tabId);
+      // A tab named by tabId that the sweeper was about to close as an orphan becomes this session's.
+      await claimIfOrphan(sessionId, args.tabId);
+    }
   } catch (error) {
     return createErrorResponse(error instanceof Error ? error.message : String(error));
   }

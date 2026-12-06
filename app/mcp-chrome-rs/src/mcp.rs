@@ -51,6 +51,9 @@ pub fn negotiate(requested: Option<&str>) -> &'static str {
 /// An evicted client gets 404 and re-initializes, as the spec intends.
 pub struct Sessions {
     map: Mutex<HashMap<String, Instant>>,
+    /// Ids that left the store without an explicit `remove` (expired or evicted); the server
+    /// drains this list and tells the browser, which then closes the tabs they opened.
+    dropped: Mutex<Vec<String>>,
     idle: Duration,
     cap: usize,
 }
@@ -59,6 +62,7 @@ impl Sessions {
     pub fn new(idle: Duration, cap: usize) -> Self {
         Sessions {
             map: Mutex::new(HashMap::new()),
+            dropped: Mutex::new(Vec::new()),
             idle,
             cap,
         }
@@ -68,15 +72,44 @@ impl Sessions {
         let id = util::uuid_v4();
         let now = Instant::now();
         let mut m = self.map.lock().unwrap();
-        m.retain(|_, t| now.duration_since(*t) < self.idle);
+        self.expire_locked(&mut m, now);
         while m.len() >= self.cap {
             let Some(oldest) = m.iter().min_by_key(|(_, t)| **t).map(|(k, _)| k.clone()) else {
                 break;
             };
             m.remove(&oldest);
+            self.dropped.lock().unwrap().push(oldest);
         }
         m.insert(id.clone(), now);
         id
+    }
+
+    fn expire_locked(&self, m: &mut HashMap<String, Instant>, now: Instant) {
+        let gone: Vec<String> = m
+            .iter()
+            .filter(|(_, t)| now.duration_since(**t) >= self.idle)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for id in gone {
+            m.remove(&id);
+            self.dropped.lock().unwrap().push(id);
+        }
+    }
+
+    /// Drop every expired session now (the periodic sweep).
+    pub fn prune(&self) {
+        let now = Instant::now();
+        self.expire_locked(&mut self.map.lock().unwrap(), now);
+    }
+
+    /// Ids that expired or were evicted since the last call.
+    pub fn take_dropped(&self) -> Vec<String> {
+        std::mem::take(&mut *self.dropped.lock().unwrap())
+    }
+
+    /// The live session ids.
+    pub fn ids(&self) -> Vec<String> {
+        self.map.lock().unwrap().keys().cloned().collect()
     }
 
     /// Whether the session exists (and is not expired); refreshes its idle timer.
@@ -90,6 +123,7 @@ impl Sessions {
             }
             Some(_) => {
                 m.remove(id);
+                self.dropped.lock().unwrap().push(id.to_string());
                 false
             }
             None => false,
@@ -383,6 +417,36 @@ mod tests {
         let id = short.create();
         std::thread::sleep(Duration::from_millis(40));
         assert!(!short.touch(&id));
+    }
+
+    #[test]
+    fn sessions_report_who_was_dropped() {
+        // evicted at the cap
+        let s = Sessions::new(Duration::from_secs(3600), 2);
+        let a = s.create();
+        let _b = s.create();
+        let _c = s.create();
+        assert_eq!(s.take_dropped(), vec![a]);
+        assert!(s.take_dropped().is_empty(), "drained once");
+        // expired: found by the periodic prune, once
+        let short = Sessions::new(Duration::from_millis(20), 10);
+        let id = short.create();
+        let live = short.create();
+        std::thread::sleep(Duration::from_millis(40));
+        let _ = short.touch(&live); // expired too (idle is shorter than the sleep)
+        short.prune();
+        let mut dropped = short.take_dropped();
+        dropped.sort();
+        let mut want = vec![id, live];
+        want.sort();
+        assert_eq!(dropped, want);
+        assert!(short.ids().is_empty());
+        // an explicit remove is not reported: the caller already knows
+        let r = Sessions::new(Duration::from_secs(3600), 5);
+        let x = r.create();
+        assert!(r.remove(&x));
+        assert!(r.take_dropped().is_empty());
+        assert_eq!(r.ids().len(), 0);
     }
 
     #[test]

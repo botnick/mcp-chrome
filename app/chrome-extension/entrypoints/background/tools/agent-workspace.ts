@@ -472,3 +472,53 @@ export async function showSessionWindow(sessionId: string, tabId: number): Promi
     return false;
   }
 }
+
+// ------------------------------------------------------------------------ session lifecycle
+
+/** Ids of the sessions the extension knows about. */
+export async function knownSessionIds(): Promise<string[]> {
+  return Object.keys((await loadState()).sessions ?? {});
+}
+
+/**
+ * Tabs the session opened itself (not tabs it merely addressed by tabId) that are still open and
+ * still in an "MCP" group. This is all the sweeper is allowed to close for a session: a tab the
+ * user dragged elsewhere, or one outside the group, is never touched.
+ */
+export async function sessionOpenedTabs(sessionId: string): Promise<chrome.tabs.Tab[]> {
+  const entry = (await loadState()).sessions?.[sessionId];
+  const out: chrome.tabs.Tab[] = [];
+  for (const id of entry?.recent ?? []) {
+    const t = await getTab(id);
+    if (t && (await isAgentGroupTab(t))) out.push(t);
+  }
+  return out;
+}
+
+/** Forget a session's record (its tabs are not touched here). */
+export async function forgetSession(sessionId: string): Promise<void> {
+  await mutate((st) => {
+    if (st.sessions) delete st.sessions[sessionId];
+  });
+}
+
+/** Which session lists this tab among the tabs it opened (if any). */
+export async function tabOwner(tabId: number): Promise<string | undefined> {
+  const sessions = (await loadState()).sessions ?? {};
+  return Object.keys(sessions).find((id) => (sessions[id].recent ?? []).includes(tabId));
+}
+
+/** Make the session the owner of the tab: it leaves any other session's list and joins this one's. */
+export async function adoptTab(sessionId: string, tabId: number): Promise<void> {
+  await mutate((st) => {
+    for (const [id, e] of Object.entries(st.sessions ?? {})) {
+      if (id !== sessionId && e.recent?.includes(tabId)) {
+        e.recent = e.recent.filter((t) => t !== tabId);
+        if (e.tabId === tabId) e.tabId = undefined;
+      }
+    }
+    const entry = touchSession(st, sessionId);
+    if (!(entry.recent ?? []).includes(tabId))
+      entry.recent = [...(entry.recent ?? []), tabId].slice(-64);
+  });
+}
