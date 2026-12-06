@@ -33,6 +33,8 @@
  * browser restarts, because tab and window ids start over.
  */
 
+import { forgetReported } from './browser/download-reported';
+
 export const AGENT_GROUP_TITLE = 'MCP';
 const AGENT_GROUP_COLOR = 'cyan';
 const STORAGE_KEY = 'mcpAgentWorkspace';
@@ -613,6 +615,7 @@ export async function forgetSession(sessionId: string): Promise<void> {
   await mutate((st) => {
     if (st.sessions) delete st.sessions[sessionId];
   });
+  await forgetReported(sessionId);
 }
 
 /** When the session last did something that touches the workspace (ms), if it has a record. */

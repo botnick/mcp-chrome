@@ -8,6 +8,10 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ### Fixed
 
+- `chrome_handle_download` remembered the downloads it had already reported for the whole extension, so a
+  second session asking for a file the first session had been given waited until the timeout. The list is
+  now kept per session (a call without a session keeps the shared list), with the same limit per list,
+  and a session's list is dropped when the session ends.
 - A session that named, by `tabId`, a tab another live session had just opened could take that tab over:
   the sweeper treated the other session as dead when it was missing from the last `sessions_alive` list
   (sent every 30 s), although it had started after that list. The tab then closed with the first session,
