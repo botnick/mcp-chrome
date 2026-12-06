@@ -79,6 +79,7 @@ fn write_new(dir: &Path, name: &str, data: &[u8]) -> std::io::Result<PathBuf> {
 }
 
 fn save_base64(b64: &str, name: Option<&str>) -> Result<Value, String> {
+    sweep_old_uploads();
     let data = b64_decode(util::strip_data_url(b64));
     let name = name
         .and_then(safe_file_name)
@@ -113,6 +114,7 @@ fn download(url: &str, name: Option<&str>) -> Result<Value, String> {
         .and_then(safe_file_name)
         .map(str::to_string)
         .unwrap_or_else(|| file_name_from_url(url));
+    sweep_old_uploads();
     let dir = uploads_dir();
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(name);
@@ -214,7 +216,8 @@ pub fn spill_base64(b64: &str, name: Option<&str>) -> std::io::Result<PathBuf> {
     write_new(&dir, name, &b64_decode(util::strip_data_url(b64)))
 }
 
-/// Remove spill directories older than an hour.
+/// Remove uploads older than an hour: spill directories and files prepared from a URL or base64.
+/// A debugger upload leaves its file in place, because the page reads it only when it submits.
 fn sweep_old_uploads() {
     let Ok(entries) = fs::read_dir(uploads_dir()) else {
         return;
@@ -227,8 +230,13 @@ fn sweep_old_uploads() {
             .ok()
             .and_then(|t| SystemTime::now().duration_since(t).ok())
             .is_some_and(|age| age > hour);
-        if old && e.file_name().to_string_lossy().starts_with("spill-") {
+        if !old {
+            continue;
+        }
+        if e.file_name().to_string_lossy().starts_with("spill-") {
             let _ = fs::remove_dir_all(e.path());
+        } else if e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(e.path());
         }
     }
 }

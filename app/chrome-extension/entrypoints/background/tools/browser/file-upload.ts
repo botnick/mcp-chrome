@@ -105,6 +105,9 @@ class FileUploadTool extends BaseBrowserToolExecutor {
     }
 
     let hostFile: string | undefined; // a file the host made for us (URL download / base64): removed at the end
+    // DOM.setFileInputFiles hands the page a reference to the file on disk, read when the page submits
+    // or reads it: after a debugger upload the file must stay (the host removes old ones, see files.rs).
+    let keepFile = false;
     try {
       const tab = await this.resolveTab(args);
       if (!tab.id) return createErrorResponse('No active tab found');
@@ -134,6 +137,7 @@ class FileUploadTool extends BaseBrowserToolExecutor {
         try {
           await this.setFilesWithCdp(tabId, selector, path);
           method = 'cdp';
+          keepFile = true;
         } catch (e) {
           if (e instanceof UploadInputError) throw e;
           fallbackReason = e instanceof Error ? e.message : String(e);
@@ -179,9 +183,10 @@ class FileUploadTool extends BaseBrowserToolExecutor {
         `Error uploading file: ${error instanceof Error ? error.message : String(error)}`,
       );
     } finally {
-      // Temp files of the host (a URL download, a base64 file, a spilled large upload) are not kept.
+      // Temp files of the host (a URL download, a base64 file, a spilled large upload) are not kept
+      // once their bytes are in the page, or when the upload failed.
       const temp = hostFile || filePath;
-      if (temp) {
+      if (temp && !keepFile) {
         try {
           await fileOperation({ action: 'cleanupFile', filePath: temp }, 10000);
         } catch {

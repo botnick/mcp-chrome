@@ -15,7 +15,8 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
   its error text reaches the caller. When the debugger upload is refused, the bytes (read from the host
   in chunks) are put into the input from inside the page (File, DataTransfer, `input` and `change`
   events); up to 50 MB. The answer reports `method: "cdp" | "datatransfer"`. Temp files the host made
-  are removed afterwards.
+  are removed once their bytes are in the page; after a debugger upload the page still needs the file
+  on disk, so the host removes files in its upload folder after an hour instead.
 
 - `chrome_navigate` with `refresh: true`, or `url: "back"` / `"forward"`, and no `tabId` / `windowId`,
   from a session whose own tabs had all been closed, reloaded or moved back in the tab the user was
