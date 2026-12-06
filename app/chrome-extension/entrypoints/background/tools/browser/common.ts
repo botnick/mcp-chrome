@@ -5,10 +5,12 @@ import { captureFrameOnAction, isAutoCaptureActive } from './gif-recorder';
 import { buildUrlPatterns, normalizeNavigateUrl } from '../tool-guards';
 import {
   getAgentTab,
+  NO_SESSION_NAV_TAB_MESSAGE,
   agentOwnedTabs,
   isAgentGroupTab,
   openAgentTab,
   openSessionTab,
+  sessionHadTab,
   sessionOf,
   setAgentTab,
   windowOwner,
@@ -168,6 +170,24 @@ class NavigateTool extends BaseBrowserToolExecutor {
     }
   }
 
+  /**
+   * Tab for refresh / back / forward when the call may name none (no tabId, no windowId).
+   * A session that has a tab acts on it. A session that never had one acts on the tab the user
+   * is looking at, as before sessions existed ("refresh this page"). A session whose tabs were
+   * all closed fails instead: it meant its own tab, and must not reload or move the user's.
+   */
+  private async resolveNavTab(
+    args: NavigateToolParams,
+    sid: string | undefined,
+  ): Promise<chrome.tabs.Tab> {
+    if (sid && args.tabId === undefined && args.windowId === undefined) {
+      const own = await getAgentTab(sid);
+      if (own) return own;
+      if (await sessionHadTab(sid)) throw new Error(NO_SESSION_NAV_TAB_MESSAGE);
+    }
+    return this.resolveTab(args);
+  }
+
   async execute(args: NavigateToolParams): Promise<ToolResult> {
     const {
       newWindow = false,
@@ -193,7 +213,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
       // Handle refresh option first
       if (refresh) {
         console.log('Refreshing current active tab');
-        const targetTab = await this.resolveTab(args);
+        const targetTab = await this.resolveNavTab(args, sid);
         if (!targetTab.id) return createErrorResponse('No target tab found to refresh');
         const beforeRefresh = { url: targetTab.url };
         await chrome.tabs.reload(targetTab.id);
@@ -230,7 +250,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
 
       // Handle history navigation: url="back" or url="forward"
       if (url === 'back' || url === 'forward') {
-        const targetTab = await this.resolveTab(args);
+        const targetTab = await this.resolveNavTab(args, sid);
         if (!targetTab.id) {
           return createErrorResponse('No target tab found for history navigation');
         }

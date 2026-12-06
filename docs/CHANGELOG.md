@@ -8,6 +8,11 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ### Fixed
 
+- `chrome_navigate` with `refresh: true`, or `url: "back"` / `"forward"`, and no `tabId` / `windowId`,
+  from a session whose own tabs had all been closed, reloaded or moved back in the tab the user was
+  looking at. It now fails with an error and leaves that tab alone. A session that has not had a tab
+  yet still acts on the tab the user is looking at ("refresh this page"), as before; with `tabId` or
+  `windowId`, or while the session has a tab, nothing changes.
 - `chrome_read_page` (and so `find`) left out interactive elements whose own `opacity` is 0, which is
   how pages hide controls until hover (the remove button of an attachment, for example). They are
   laid out and clickable, so interactive ones are now listed, marked `opacity=0`. Non-interactive
