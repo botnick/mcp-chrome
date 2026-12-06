@@ -428,7 +428,8 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: TOOL_NAMES.BROWSER.SWITCH_TAB,
-    description: 'Switch to a specific browser tab',
+    description:
+      'Make a tab the active tab of its window. With windowId it also asks for focus on that window. The answer reports tabActive and windowFocused as Chrome sees them: success does not mean the window got keyboard focus (a window manager can refuse).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -571,13 +572,19 @@ export const TOOL_SCHEMAS: ToolSchema[] = [
   },
   {
     name: TOOL_NAMES.BROWSER.HANDLE_DOWNLOAD,
-    description: 'Wait for a browser download and return details (id, filename, url, state, size)',
+    description:
+      'Wait for a browser download and return details (id, filename, url, state, size). Works in either order: call it before the click that starts the download, or after it. A download that already finished within sinceMs and was not reported by this tool before is returned at once (alreadyFinished: true); one still running is waited for; the newest match wins. If you call it before the click right after another download the tool did not report, pass sinceMs: 0.',
     inputSchema: {
       type: 'object',
       properties: {
         filenameContains: { type: 'string', description: 'Filter by substring in filename or URL' },
         timeoutMs: { type: 'number', description: 'Timeout in ms (default 60000, max 300000)' },
         waitForComplete: { type: 'boolean', description: 'Wait until completed (default true)' },
+        sinceMs: {
+          type: 'number',
+          description:
+            'Also consider downloads that started this many ms ago (default 60000, max 600000; 0 = only downloads still running or started after this call)',
+        },
       },
       required: [],
     },
