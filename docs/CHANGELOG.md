@@ -8,6 +8,10 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ### Fixed
 
+- `chrome_gif_recorder` has one recorder (and one cached GIF) for the whole extension, and any session could
+  stop, clear or export the recording another session had started. The session that starts a recording now
+  owns it: another session gets an error for `stop`, `clear`, `export` and `capture` while it is in use, and
+  `status` answers with `ownedByAnotherSession: true`. Starting while another recording runs was already refused.
 - `chrome_handle_download` remembered the downloads it had already reported for the whole extension, so a
   second session asking for a file the first session had been given waited until the timeout. The list is
   now kept per session (a call without a session keeps the shared list), with the same limit per list,

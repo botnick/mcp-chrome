@@ -614,10 +614,53 @@ function normalizePositiveInt(value: unknown, fallback: number, max?: number): n
 // Tool Implementation
 // ============================================================================
 
+/**
+ * The recorder (and the cached GIF) is one per extension: the session that started it owns it. Another
+ * session can still read the status, but cannot stop, clear, export or add frames to it.
+ */
+let gifOwner: string | undefined;
+const GIF_OWNER_MESSAGE =
+  "A GIF recording (or its cached GIF) belongs to another session: only that session can stop, clear or export it. Wait until it is finished, or ask that session's user.";
+
+function gifInUse(): boolean {
+  return !!(
+    stopPromise ||
+    recordingState?.isRecording ||
+    recordingState?.isStopping ||
+    autoCaptureMetadata ||
+    lastRecordedGif
+  );
+}
+
 class GifRecorderTool extends BaseBrowserToolExecutor {
   readonly name = TOOL_NAMES.BROWSER.GIF_RECORDER;
 
   async execute(args: GifRecorderParams): Promise<ToolResult> {
+    const sid = sessionOf(args);
+    const foreign = !!sid && !!gifOwner && gifOwner !== sid && gifInUse();
+    if (foreign && ['stop', 'clear', 'export', 'capture'].includes(String(args.action))) {
+      return createErrorResponse(GIF_OWNER_MESSAGE);
+    }
+    const result = await this.run(args);
+    if (!result.isError) {
+      if ((args.action === 'start' || args.action === 'auto_start') && sid) gifOwner = sid;
+      if (args.action === 'clear' || (!gifInUse() && args.action === 'stop')) gifOwner = undefined;
+      if (foreign && args.action === 'status') {
+        const block = result.content?.[0] as { type?: string; text?: string } | undefined;
+        try {
+          if (block?.type === 'text' && typeof block.text === 'string') {
+            const obj = JSON.parse(block.text);
+            block.text = JSON.stringify({ ...obj, ownedByAnotherSession: true });
+          }
+        } catch {
+          // leave the answer as it is
+        }
+      }
+    }
+    return result;
+  }
+
+  private async run(args: GifRecorderParams): Promise<ToolResult> {
     const action = args.action;
     const validActions = ['start', 'stop', 'status', 'auto_start', 'capture', 'clear', 'export'];
 
