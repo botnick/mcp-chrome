@@ -20,6 +20,7 @@ import { forgetReported, pruneReported } from './tools/browser/download-reported
 import { releaseGifOwner, releaseGifOwnerIfDead } from './tools/browser/gif-owner';
 import {
   adoptTab,
+  closeAgentTabs,
   forgetSession,
   isAgentGroupTab,
   knownSessionIds,
@@ -106,7 +107,7 @@ async function closeKeepingAWindow(tabIds: number[]): Promise<number[]> {
     console.warn('[SessionSweep] last normal window: its tabs stay open');
   }
   if (!toClose.length) return [];
-  await chrome.tabs.remove(toClose).catch(() => undefined);
+  await closeAgentTabs(toClose).catch(() => undefined);
   return toClose;
 }
 
