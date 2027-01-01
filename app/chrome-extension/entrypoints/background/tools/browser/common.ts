@@ -7,6 +7,7 @@ import {
   getAgentTab,
   NO_SESSION_NAV_TAB_MESSAGE,
   agentOwnedTabs,
+  closeAgentTabs,
   isAgentGroupTab,
   openAgentTab,
   openSessionTab,
@@ -772,7 +773,7 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
           return createErrorResponse(LAST_WINDOW_MESSAGE);
         }
 
-        await chrome.tabs.remove(tabIdsToClose);
+        await closeAgentTabs(tabIdsToClose);
 
         return {
           content: [
@@ -834,7 +835,7 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
           return createErrorResponse(LAST_WINDOW_MESSAGE);
         }
 
-        await chrome.tabs.remove(validTabIds);
+        await closeAgentTabs(validTabIds);
 
         return {
           content: [
@@ -866,7 +867,7 @@ class CloseTabsTool extends BaseBrowserToolExecutor {
         return createErrorResponse(LAST_WINDOW_MESSAGE);
       }
 
-      await chrome.tabs.remove(activeTab.id);
+      await closeAgentTabs(activeTab.id);
 
       return {
         content: [

@@ -305,6 +305,45 @@ export async function isAgentGroupTab(tab: chrome.tabs.Tab): Promise<boolean> {
 }
 
 /**
+ * Close tabs the caller has already decided it may close. A tab that sits in an "MCP" group is taken out of
+ * the group first: Chrome saves every tab group by itself and keeps a closed one (it syncs to the person's
+ * Google account), so a session that comes and goes would leave a saved "MCP" group behind. Ungrouping the
+ * tab first leaves no group to save. Tabs in a group of any other title, and tabs in no group, are closed as
+ * they were. Ownership is the caller's business: this never decides which tabs may close.
+ */
+export async function closeAgentTabs(tabIds: number | number[]): Promise<void> {
+  const ids = Array.isArray(tabIds) ? tabIds : [tabIds];
+  if (!ids.length) return;
+  const inAgentGroup: number[] = [];
+  for (const id of ids) {
+    try {
+      if (await isAgentGroupTab(await chrome.tabs.get(id))) inAgentGroup.push(id);
+    } catch {
+      // the tab is already gone: remove() below says so for the caller
+    }
+  }
+  if (inAgentGroup.length && chrome.tabs.ungroup) {
+    try {
+      await chrome.tabs.ungroup(inAgentGroup);
+    } catch (e) {
+      console.warn('[AgentWorkspace] could not ungroup before closing', inAgentGroup, e);
+    }
+  }
+  try {
+    await chrome.tabs.remove(ids);
+  } catch (e) {
+    // remove() stops at the first tab that is gone, so some tabs can survive it. The "MCP" group is their
+    // ownership mark (the sweeper only closes tabs in it): put the survivors back, or they would stay open
+    // for good and pass for the person's own tabs.
+    for (const id of inAgentGroup) {
+      const tab = await chrome.tabs.get(id).catch(() => undefined);
+      if (tab) await addToAgentGroup(tab);
+    }
+    throw e;
+  }
+}
+
+/**
  * The tab the user is looking at (active tab of the last-focused normal window), for a session
  * that has no tab of its own yet: "read/screenshot/click the page I have open" keeps working as it
  * did before sessions. Never a tab another session works in, never an unowned "MCP" group tab.

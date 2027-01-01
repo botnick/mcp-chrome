@@ -6,6 +6,16 @@ project, [hangwin/mcp-chrome](https://github.com/hangwin/mcp-chrome).
 
 ## [Unreleased]
 
+### Fixed
+
+- A session that comes and goes no longer leaves a saved tab group titled `MCP` behind. Chrome saves every tab
+  group by itself and keeps a closed one (it syncs to the Google account), so every session window added one.
+  The four places that close a session's tabs (`chrome_close_tabs` by `tabIds`, by `url`, with no argument, and
+  the session sweeper) now take a tab out of its `MCP` group before closing it (`closeAgentTabs`), which leaves
+  no group to save. Which tabs may be closed is unchanged, and groups with any other title are never touched.
+  Not covered: a window the person closes, and Chrome quitting with session tabs open, still save the group
+  (Chrome does it, not the extension), and groups saved by earlier versions stay until deleted by hand.
+
 ## [0.3.2] - 2026-12-07
 
 The fixes are in the extension: update it. The server binary only changes its version number, so a 0.3.1
