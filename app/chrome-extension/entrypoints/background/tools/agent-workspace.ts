@@ -329,7 +329,18 @@ export async function closeAgentTabs(tabIds: number | number[]): Promise<void> {
       console.warn('[AgentWorkspace] could not ungroup before closing', inAgentGroup, e);
     }
   }
-  await chrome.tabs.remove(ids);
+  try {
+    await chrome.tabs.remove(ids);
+  } catch (e) {
+    // remove() stops at the first tab that is gone, so some tabs can survive it. The "MCP" group is their
+    // ownership mark (the sweeper only closes tabs in it): put the survivors back, or they would stay open
+    // for good and pass for the person's own tabs.
+    for (const id of inAgentGroup) {
+      const tab = await chrome.tabs.get(id).catch(() => undefined);
+      if (tab) await addToAgentGroup(tab);
+    }
+    throw e;
+  }
 }
 
 /**
